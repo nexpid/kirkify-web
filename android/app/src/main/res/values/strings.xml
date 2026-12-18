@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kirkify</string>
+    <string name="notif_channel_video">Zpracování videa</string>
+    <string name="notif_channel_video_desc">Průběh on-device Kirkify renderu videa</string>
+</resources>

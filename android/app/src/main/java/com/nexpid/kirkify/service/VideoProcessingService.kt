@@ -1,0 +1,264 @@
+package com.nexpid.kirkify.service
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.nexpid.kirkify.KirkifyApp
+import com.nexpid.kirkify.MainActivity
+import com.nexpid.kirkify.R
+import com.nexpid.kirkify.data.MediaRepository
+import com.nexpid.kirkify.engine.AiBackend
+import com.nexpid.kirkify.engine.SwapOptions
+import com.nexpid.kirkify.video.MediaCodecVideoProcessor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+enum class VideoJobStatus { IDLE, RUNNING, COMPLETED, FAILED, CANCELLED }
+
+data class VideoJobState(
+    val status: VideoJobStatus = VideoJobStatus.IDLE,
+    val progress: Float = 0f,
+    val processedFrames: Int = 0,
+    val totalFrames: Int = 0,
+    val facesSwapped: Int = 0,
+    val fpsSpeed: Float = 0f,
+    val etaSeconds: Float = 0f,
+    val lastPreview: Bitmap? = null,
+    val outputFile: File? = null,
+    val encoderName: String = "",
+    val decoderName: String = "",
+    val sourceLabel: String = "",
+    val fileName: String = "",
+    val error: String? = null,
+)
+
+/** Shared in-memory request + state bridge between ViewModel and ForegroundService. */
+object VideoJobBus {
+    data class Request(
+        val inputUri: Uri,
+        val fileName: String,
+        val sourceEmbedding: FloatArray,
+        val sourceLabel: String,
+        val options: SwapOptions,
+        val backend: AiBackend,
+    )
+
+    var pendingRequest: Request? = null
+
+    private val _state = MutableStateFlow(VideoJobState())
+    val state: StateFlow<VideoJobState> = _state.asStateFlow()
+
+    fun publish(next: VideoJobState) {
+        _state.value = next
+    }
+
+    fun reset() {
+        _state.value = VideoJobState()
+    }
+}
+
+class VideoProcessingService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var job: Job? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CANCEL) {
+            job?.cancel()
+            return START_NOT_STICKY
+        }
+
+        val req = VideoJobBus.pendingRequest
+        if (req == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        VideoJobBus.pendingRequest = null
+
+        val notif = buildNotification("Připravuji video…", 0, indeterminate = true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+
+        VideoJobBus.publish(
+            VideoJobState(
+                status = VideoJobStatus.RUNNING,
+                fileName = req.fileName,
+                sourceLabel = req.sourceLabel,
+            )
+        )
+
+        val app = application as KirkifyApp
+        val outFile = File(File(cacheDir, "outputs").apply { mkdirs() }, "kirkify_${System.currentTimeMillis()}.mp4")
+
+        job = scope.launch {
+            try {
+                var keptPreview: Bitmap? = null
+                val finalProg = MediaCodecVideoProcessor.process(
+                    context = applicationContext,
+                    inputUri = req.inputUri,
+                    outputFile = outFile,
+                    engine = app.faceEngine,
+                    sourceEmbedding = req.sourceEmbedding,
+                    options = req.options,
+                    backend = req.backend,
+                    onProgress = { prog ->
+                        // Keep the last rendered preview frame visible until a newer one arrives
+                        if (prog.previewFrame != null) keptPreview = prog.previewFrame
+                        VideoJobBus.publish(
+                            VideoJobState(
+                                status = VideoJobStatus.RUNNING,
+                                progress = prog.progress,
+                                processedFrames = prog.processedFrames,
+                                totalFrames = prog.totalFrames,
+                                facesSwapped = prog.facesSwapped,
+                                fpsSpeed = prog.fpsSpeed,
+                                etaSeconds = prog.etaSeconds,
+                                lastPreview = keptPreview,
+                                encoderName = prog.encoderName,
+                                decoderName = prog.decoderName,
+                                sourceLabel = req.sourceLabel,
+                                fileName = req.fileName,
+                            )
+                        )
+                        val pct = (prog.progress * 100).toInt()
+                        updateNotification(
+                            "Snímky ${prog.processedFrames}/${prog.totalFrames.takeIf { it > 0 } ?: "?"} • ${"%.1f".format(prog.fpsSpeed)} FPS",
+                            pct,
+                            indeterminate = prog.totalFrames == 0,
+                        )
+                    },
+                )
+
+                // Save automatically to Movies/Kirkify in Gallery
+                runCatching {
+                    MediaRepository.saveVideoFileToGallery(applicationContext, outFile, req.fileName)
+                }
+
+                VideoJobBus.publish(
+                    VideoJobState(
+                        status = VideoJobStatus.COMPLETED,
+                        progress = 1f,
+                        processedFrames = finalProg.processedFrames,
+                        totalFrames = finalProg.totalFrames,
+                        facesSwapped = finalProg.facesSwapped,
+                        fpsSpeed = finalProg.fpsSpeed,
+                        outputFile = outFile,
+                        encoderName = finalProg.encoderName,
+                        decoderName = finalProg.decoderName,
+                        sourceLabel = req.sourceLabel,
+                        fileName = req.fileName,
+                    )
+                )
+            } catch (_: CancellationException) {
+                VideoJobBus.publish(
+                    VideoJobBus.state.value.copy(status = VideoJobStatus.CANCELLED, error = "Zrušeno uživatelem.")
+                )
+            } catch (t: Throwable) {
+                VideoJobBus.publish(
+                    VideoJobBus.state.value.copy(
+                        status = VideoJobStatus.FAILED,
+                        error = t.message ?: "Zpracování videa selhalo.",
+                    )
+                )
+            } finally {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notif_channel_video),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = getString(R.string.notif_channel_video_desc)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(text: String, progress: Int, indeterminate: Boolean) =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Kirkify render videa")
+            .setContentText(text)
+            .setOngoing(true)
+            .setProgress(100, progress, indeterminate)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    Intent(this, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE,
+                )
+            )
+            .addAction(
+                0,
+                "Zrušit",
+                PendingIntent.getService(
+                    this,
+                    1,
+                    Intent(this, VideoProcessingService::class.java).setAction(ACTION_CANCEL),
+                    PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
+            .build()
+
+    private fun updateNotification(text: String, progress: Int, indeterminate: Boolean) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification(text, progress, indeterminate))
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "kirkify_video_channel"
+        private const val NOTIF_ID = 4201
+        const val ACTION_CANCEL = "com.nexpid.kirkify.CANCEL_VIDEO"
+
+        fun start(context: Context, request: VideoJobBus.Request) {
+            VideoJobBus.pendingRequest = request
+            val intent = Intent(context, VideoProcessingService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun cancel(context: Context) {
+            val intent = Intent(context, VideoProcessingService::class.java).setAction(ACTION_CANCEL)
+            context.startService(intent)
+        }
+    }
+}

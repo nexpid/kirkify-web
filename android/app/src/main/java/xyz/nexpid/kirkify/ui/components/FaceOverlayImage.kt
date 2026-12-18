@@ -1,4 +1,4 @@
-package com.nexpid.kirkify.ui.components
+package xyz.nexpid.kirkify.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -31,9 +31,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.nexpid.kirkify.engine.DetectedFace
-import com.nexpid.kirkify.ui.theme.KirkifyAccent
-import com.nexpid.kirkify.ui.theme.KirkifySuccess
+import xyz.nexpid.kirkify.engine.DetectedFace
+import xyz.nexpid.kirkify.ui.theme.KirkifyAccent
+import xyz.nexpid.kirkify.ui.theme.KirkifySuccess
 import kotlin.math.min
 
 /**

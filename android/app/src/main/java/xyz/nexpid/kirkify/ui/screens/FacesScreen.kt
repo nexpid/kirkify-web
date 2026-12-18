@@ -1,4 +1,4 @@
-package com.nexpid.kirkify.ui.screens
+package xyz.nexpid.kirkify.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -34,7 +34,8 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,13 +56,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import com.nexpid.kirkify.data.SourceFaceItem
-import com.nexpid.kirkify.ui.MainViewModel
-import com.nexpid.kirkify.ui.components.FaceOverlayImage
-import com.nexpid.kirkify.ui.theme.KirkifySuccess
+import xyz.nexpid.kirkify.data.SourceFaceItem
+import xyz.nexpid.kirkify.ui.MainViewModel
+import xyz.nexpid.kirkify.ui.components.FaceOverlayImage
+import xyz.nexpid.kirkify.ui.theme.KirkifySuccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun FacesScreen(viewModel: MainViewModel) {
     val customs by viewModel.customSources.collectAsState()
@@ -150,8 +152,8 @@ fun FacesScreen(viewModel: MainViewModel) {
     inspector?.let { insp ->
         Dialog(onDismissRequest = { viewModel.closeSourceInspector() }) {
             Card(
-                shape = RoundedCornerShape(26.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
                 Column(
                     modifier = Modifier
@@ -179,7 +181,7 @@ fun FacesScreen(viewModel: MainViewModel) {
                                 sourceStyle = true,
                             )
                             if (insp.isLoading) {
-                                CircularProgressIndicator()
+                                ContainedLoadingIndicator()
                             }
                         }
                     } else if (insp.isLoading) {
@@ -188,7 +190,7 @@ fun FacesScreen(viewModel: MainViewModel) {
                                 .fillMaxWidth()
                                 .height(180.dp),
                             contentAlignment = Alignment.Center,
-                        ) { CircularProgressIndicator() }
+                        ) { ContainedLoadingIndicator() }
                     }
 
                     insp.error?.let {
@@ -230,12 +232,9 @@ private fun SourceLibraryCard(
 
     Card(
         onClick = onClick,
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            if (selectedCount > 0) 2.dp else 1.dp,
-            if (selectedCount > 0) KirkifySuccess else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = if (selectedCount > 0) BorderStroke(2.dp, KirkifySuccess) else null,
     ) {
         Column {
             Box(

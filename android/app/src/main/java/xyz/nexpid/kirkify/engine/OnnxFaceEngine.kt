@@ -1,4 +1,4 @@
-package com.nexpid.kirkify.engine
+package xyz.nexpid.kirkify.engine
 
 import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
@@ -9,10 +9,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import com.nexpid.kirkify.data.ModelManager
-import com.nexpid.kirkify.data.ModelSpec
+import android.util.Log
+import xyz.nexpid.kirkify.data.ModelManager
+import xyz.nexpid.kirkify.data.ModelSpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -56,59 +59,88 @@ class OnnxFaceEngine(
         activeBackendReport = "Nenahráno"
     }
 
-    private fun buildSessionOptions(backend: AiBackend): Pair<OrtSession.SessionOptions, String> {
+    private fun buildSessionOptions(
+        backend: AiBackend,
+        dynamicShapes: Boolean,
+    ): Pair<OrtSession.SessionOptions, String> {
         val opts = OrtSession.SessionOptions()
-        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        opts.setOptimizationLevel(
+            if (dynamicShapes) OrtSession.SessionOptions.OptLevel.BASIC_OPT
+            else OrtSession.SessionOptions.OptLevel.ALL_OPT
+        )
+        val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         opts.setIntraOpNumThreads(cores)
+        opts.setInterOpNumThreads(1)
+
+        // XNNPACK aborts inside OrtSession::Initialize on dynamic-shape SCRFD models on ARM64
+        if (dynamicShapes && backend != AiBackend.NNAPI && backend != AiBackend.QNN) {
+            return opts to "CPU (${cores}t)"
+        }
 
         val chosen = when (backend) {
-            AiBackend.AUTO -> tryAttachAccelerator(opts, listOf(AiBackend.XNNPACK, AiBackend.NNAPI))
-            AiBackend.QNN -> tryAttachAccelerator(opts, listOf(AiBackend.QNN, AiBackend.NNAPI, AiBackend.XNNPACK))
-            AiBackend.NNAPI -> tryAttachAccelerator(opts, listOf(AiBackend.NNAPI, AiBackend.XNNPACK))
-            AiBackend.XNNPACK -> tryAttachAccelerator(opts, listOf(AiBackend.XNNPACK))
-            AiBackend.CPU -> "CPU"
+            AiBackend.AUTO -> tryAttachAccelerator(opts, listOf(AiBackend.XNNPACK, AiBackend.NNAPI), cores)
+            AiBackend.QNN -> tryAttachAccelerator(opts, listOf(AiBackend.QNN, AiBackend.NNAPI, AiBackend.XNNPACK), cores)
+            AiBackend.NNAPI -> tryAttachAccelerator(opts, listOf(AiBackend.NNAPI, AiBackend.XNNPACK), cores)
+            AiBackend.XNNPACK -> tryAttachAccelerator(opts, listOf(AiBackend.XNNPACK), cores)
+            AiBackend.CPU -> "CPU (${cores}t)"
         }
         return opts to chosen
     }
 
-    private fun tryAttachAccelerator(opts: OrtSession.SessionOptions, order: List<AiBackend>): String {
+    private fun tryAttachAccelerator(
+        opts: OrtSession.SessionOptions,
+        order: List<AiBackend>,
+        cores: Int,
+    ): String {
         for (candidate in order) {
             when (candidate) {
                 AiBackend.XNNPACK -> {
                     val ok = runCatching {
-                        opts.addXnnpack(emptyMap())
+                        opts.addXnnpack(mapOf("intra_op_num_threads" to cores.toString()))
+                    }.onFailure {
+                        Log.w(TAG, "XNNPACK unavailable: ${it.message}")
                     }.isSuccess
-                    if (ok) return "XNNPACK"
+                    if (ok) return "XNNPACK (${cores}t)"
                 }
                 AiBackend.NNAPI -> {
                     val ok = runCatching {
                         opts.addNnapi()
+                    }.onFailure {
+                        Log.w(TAG, "NNAPI unavailable: ${it.message}")
                     }.isSuccess
                     if (ok) return "NNAPI"
                 }
                 AiBackend.QNN -> {
                     val ok = runCatching {
-                        // Reflection-safe optional QNN provider (when running QNN runtime builds)
                         val method = opts.javaClass.getMethod("addQnn", Map::class.java)
                         method.invoke(opts, mapOf("backend_path" to "libQnnHtp.so"))
+                    }.onFailure {
+                        Log.w(TAG, "QNN unavailable: ${it.message}")
                     }.isSuccess
                     if (ok) return "QNN (NPU)"
                 }
                 else -> {}
             }
         }
-        return "CPU"
+        return "CPU (${cores}t)"
     }
 
-    private fun createSessionSafe(file: File, backend: AiBackend): Pair<OrtSession, String> {
-        val (opts, label) = buildSessionOptions(backend)
+    private fun createSessionSafe(
+        file: File,
+        backend: AiBackend,
+        dynamicShapes: Boolean = false,
+    ): Pair<OrtSession, String> {
+        Log.i(TAG, "Loading model ${file.name} (${file.length() / 1024} KB), backend=$backend, dynamic=$dynamicShapes")
+        val (opts, label) = buildSessionOptions(backend, dynamicShapes)
         return try {
-            env.createSession(file.absolutePath, opts) to label
-        } catch (_: Throwable) {
+            val s = env.createSession(file.absolutePath, opts)
+            Log.i(TAG, "Loaded ${file.name} with $label")
+            s to label
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to load ${file.name} with $label, falling back to CPU: ${t.message}")
             opts.close()
             val fallback = OrtSession.SessionOptions().apply {
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
                 setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
             }
             env.createSession(file.absolutePath, fallback) to "CPU (fallback)"
@@ -122,24 +154,28 @@ class OnnxFaceEngine(
         if (detSession == null) {
             val f = modelManager.getModelFile(ModelSpec.DET_500M)
             require(f.exists()) { "Chybí detekční model det_500m.onnx. Stáhni modely v záložce HW & Modely." }
-            val (s, label) = createSessionSafe(f, backend)
-            detSession = s
-            activeBackendReport = label
+            detSession = createSessionSafe(f, backend, dynamicShapes = true).first
         }
         if (recSession == null) {
             val f = modelManager.getModelFile(ModelSpec.REC_W600K_MBF)
             require(f.exists()) { "Chybí rozpoznávací model w600k_mbf.onnx. Stáhni modely v záložce HW & Modely." }
-            recSession = createSessionSafe(f, backend).first
+            recSession = createSessionSafe(f, backend, dynamicShapes = false).first
         }
         if (swapSession == null) {
             val f = modelManager.getModelFile(ModelSpec.INSWAPPER_128_FP16)
             require(f.exists()) { "Chybí swapper model inswapper_128_fp16.onnx. Stáhni modely v záložce HW & Modely." }
-            swapSession = createSessionSafe(f, backend).first
+            val (s, label) = createSessionSafe(f, backend, dynamicShapes = false)
+            swapSession = s
+            activeBackendReport = label
         }
         if (emapMatrix == null) {
             emapMatrix = loadEmapMatrix()
         }
         loadedBackend = backend
+    }
+
+    companion object {
+        private const val TAG = "KirkifyORT"
     }
 
     private fun ensureEnhancerLocked(backend: AiBackend): OrtSession? {
@@ -198,32 +234,34 @@ class OnnxFaceEngine(
         detThresh: Float = 0.50f,
         backend: AiBackend = AiBackend.AUTO,
         includeThumbnails: Boolean = true,
-    ): List<DetectedFace> = mutex.withLock {
-        ensureCoreLocked(backend)
-        var faces = runScrfdDetect(bitmap, detSize, detThresh)
-        // Automatic fallback to standard 640px if non-standard detSize missed all faces
-        if (faces.isEmpty() && detSize != 640) {
-            faces = runScrfdDetect(bitmap, 640, detThresh)
-        }
-        val w = bitmap.width.coerceAtLeast(1).toFloat()
-        val h = bitmap.height.coerceAtLeast(1).toFloat()
-        faces.sortedBy { it.bbox[0] }.mapIndexed { idx, raw ->
-            val emb = computeEmbeddingLocked(bitmap, raw.kps)
-            val thumb = if (includeThumbnails) FaceMath.cropThumbnail(bitmap, raw.bbox, 112) else null
-            DetectedFace(
-                index = idx,
-                bbox = raw.bbox,
-                bboxNorm = floatArrayOf(
-                    (raw.bbox[0] / w).coerceIn(0f, 1f),
-                    (raw.bbox[1] / h).coerceIn(0f, 1f),
-                    (raw.bbox[2] / w).coerceIn(0f, 1f),
-                    (raw.bbox[3] / h).coerceIn(0f, 1f),
-                ),
-                kps = raw.kps,
-                score = raw.score,
-                embedding = emb,
-                thumbnail = thumb,
-            )
+    ): List<DetectedFace> = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            ensureCoreLocked(backend)
+            var faces = runScrfdDetect(bitmap, detSize, detThresh)
+            // Automatic fallback to standard 640px if non-standard detSize missed all faces
+            if (faces.isEmpty() && detSize != 640) {
+                faces = runScrfdDetect(bitmap, 640, detThresh)
+            }
+            val w = bitmap.width.coerceAtLeast(1).toFloat()
+            val h = bitmap.height.coerceAtLeast(1).toFloat()
+            faces.sortedBy { it.bbox[0] }.mapIndexed { idx, raw ->
+                val emb = computeEmbeddingLocked(bitmap, raw.kps)
+                val thumb = if (includeThumbnails) FaceMath.cropThumbnail(bitmap, raw.bbox, 112) else null
+                DetectedFace(
+                    index = idx,
+                    bbox = raw.bbox,
+                    bboxNorm = floatArrayOf(
+                        (raw.bbox[0] / w).coerceIn(0f, 1f),
+                        (raw.bbox[1] / h).coerceIn(0f, 1f),
+                        (raw.bbox[2] / w).coerceIn(0f, 1f),
+                        (raw.bbox[3] / h).coerceIn(0f, 1f),
+                    ),
+                    kps = raw.kps,
+                    score = raw.score,
+                    embedding = emb,
+                    thumbnail = thumb,
+                )
+            }
         }
     }
 
@@ -233,58 +271,60 @@ class OnnxFaceEngine(
         sourceEmbedding: FloatArray,
         options: SwapOptions,
         backend: AiBackend = AiBackend.AUTO,
-    ): Pair<Bitmap, Int> = mutex.withLock {
-        ensureCoreLocked(backend)
-        var rawFaces = runScrfdDetect(bitmap, options.detSize, options.detThresh)
-        if (rawFaces.isEmpty() && options.detSize != 640) {
-            rawFaces = runScrfdDetect(bitmap, 640, options.detThresh)
-        }
-        if (rawFaces.isEmpty()) return@withLock bitmap to 0
-        rawFaces = rawFaces.sortedBy { it.bbox[0] }
+    ): Pair<Bitmap, Int> = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            ensureCoreLocked(backend)
+            var rawFaces = runScrfdDetect(bitmap, options.detSize, options.detThresh)
+            if (rawFaces.isEmpty() && options.detSize != 640) {
+                rawFaces = runScrfdDetect(bitmap, 640, options.detThresh)
+            }
+            if (rawFaces.isEmpty()) return@withLock bitmap to 0
+            rawFaces = rawFaces.sortedBy { it.bbox[0] }
 
-        val chosen = when {
-            !options.swapAllFaces && options.targetEmbeddings.isNotEmpty() -> {
-                rawFaces.filter { raw ->
-                    val emb = computeEmbeddingLocked(bitmap, raw.kps)
-                    options.targetEmbeddings.maxOfOrNull { ref -> FaceMath.cosineSimilarity(emb, ref) }
-                        ?.let { it >= options.similarityThresh } ?: false
+            val chosen = when {
+                !options.swapAllFaces && options.targetEmbeddings.isNotEmpty() -> {
+                    rawFaces.filter { raw ->
+                        val emb = computeEmbeddingLocked(bitmap, raw.kps)
+                        options.targetEmbeddings.maxOfOrNull { ref -> FaceMath.cosineSimilarity(emb, ref) }
+                            ?.let { it >= options.similarityThresh } ?: false
+                    }
+                }
+                !options.swapAllFaces -> {
+                    rawFaces.filterIndexed { idx, _ -> idx in options.selectedFaceIndices }
+                }
+                else -> rawFaces
+            }
+            if (chosen.isEmpty()) return@withLock bitmap to 0
+
+            val latent = projectLatentLocked(sourceEmbedding)
+            val enhancer = if (options.useEnhancer && options.enhancerBlend > 0.01f) {
+                ensureEnhancerLocked(backend)
+            } else null
+
+            var working = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+            for (face in chosen) {
+                val swapMat = FaceMath.estimateSimilarityMatrix(face.kps, FaceMath.INSWAPPER_128)
+                val crop128 = FaceMath.warpFace(working, swapMat, 128)
+                val swapped128Raw = runInswapperLocked(crop128, latent)
+                val swapped128 = if (options.colorMatch) {
+                    FaceMath.matchCropColor(swapped128Raw, crop128, strength = 0.45f)
+                } else swapped128Raw
+
+                working = FaceMath.pasteBackSoft(working, swapped128, swapMat, feather = options.maskFeather)
+
+                if (enhancer != null) {
+                    val enhMat = FaceMath.estimateSimilarityMatrix(face.kps, FaceMath.FFHQ_512)
+                    val crop512 = FaceMath.warpFace(working, enhMat, 512)
+                    val restored512 = runEnhancerLocked(enhancer, crop512)
+                    var blended512 = FaceMath.blendBitmaps(restored512, crop512, options.enhancerBlend)
+                    if (options.enhancerBlend >= 0.92f) {
+                        blended512 = FaceMath.sharpenCrop(blended512, 0.24f)
+                    }
+                    working = FaceMath.pasteBackSoft(working, blended512, enhMat, feather = options.maskFeather)
                 }
             }
-            !options.swapAllFaces -> {
-                rawFaces.filterIndexed { idx, _ -> idx in options.selectedFaceIndices }
-            }
-            else -> rawFaces
+            working to chosen.size
         }
-        if (chosen.isEmpty()) return@withLock bitmap to 0
-
-        val latent = projectLatentLocked(sourceEmbedding)
-        val enhancer = if (options.useEnhancer && options.enhancerBlend > 0.01f) {
-            ensureEnhancerLocked(backend)
-        } else null
-
-        var working = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-        for (face in chosen) {
-            val swapMat = FaceMath.estimateSimilarityMatrix(face.kps, FaceMath.INSWAPPER_128)
-            val crop128 = FaceMath.warpFace(working, swapMat, 128)
-            val swapped128Raw = runInswapperLocked(crop128, latent)
-            val swapped128 = if (options.colorMatch) {
-                FaceMath.matchCropColor(swapped128Raw, crop128, strength = 0.45f)
-            } else swapped128Raw
-
-            working = FaceMath.pasteBackSoft(working, swapped128, swapMat, feather = options.maskFeather)
-
-            if (enhancer != null) {
-                val enhMat = FaceMath.estimateSimilarityMatrix(face.kps, FaceMath.FFHQ_512)
-                val crop512 = FaceMath.warpFace(working, enhMat, 512)
-                val restored512 = runEnhancerLocked(enhancer, crop512)
-                var blended512 = FaceMath.blendBitmaps(restored512, crop512, options.enhancerBlend)
-                if (options.enhancerBlend >= 0.92f) {
-                    blended512 = FaceMath.sharpenCrop(blended512, 0.24f)
-                }
-                working = FaceMath.pasteBackSoft(working, blended512, enhMat, feather = options.maskFeather)
-            }
-        }
-        working to chosen.size
     }
 
     private data class RawFace(val bbox: FloatArray, val kps: Array<FloatArray>, val score: Float)

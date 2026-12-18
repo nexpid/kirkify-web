@@ -1,4 +1,4 @@
-package com.nexpid.kirkify.video
+package xyz.nexpid.kirkify.video
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -8,9 +8,9 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
-import com.nexpid.kirkify.engine.AiBackend
-import com.nexpid.kirkify.engine.OnnxFaceEngine
-import com.nexpid.kirkify.engine.SwapOptions
+import xyz.nexpid.kirkify.engine.AiBackend
+import xyz.nexpid.kirkify.engine.OnnxFaceEngine
+import xyz.nexpid.kirkify.engine.SwapOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext

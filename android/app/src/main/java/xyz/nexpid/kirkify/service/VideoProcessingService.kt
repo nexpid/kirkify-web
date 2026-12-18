@@ -1,4 +1,4 @@
-package com.nexpid.kirkify.service
+package xyz.nexpid.kirkify.service
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,13 +12,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.nexpid.kirkify.KirkifyApp
-import com.nexpid.kirkify.MainActivity
-import com.nexpid.kirkify.R
-import com.nexpid.kirkify.data.MediaRepository
-import com.nexpid.kirkify.engine.AiBackend
-import com.nexpid.kirkify.engine.SwapOptions
-import com.nexpid.kirkify.video.MediaCodecVideoProcessor
+import xyz.nexpid.kirkify.KirkifyApp
+import xyz.nexpid.kirkify.MainActivity
+import xyz.nexpid.kirkify.R
+import xyz.nexpid.kirkify.data.MediaRepository
+import xyz.nexpid.kirkify.engine.AiBackend
+import xyz.nexpid.kirkify.engine.SwapOptions
+import xyz.nexpid.kirkify.video.MediaCodecVideoProcessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -244,7 +244,7 @@ class VideoProcessingService : Service() {
     companion object {
         private const val CHANNEL_ID = "kirkify_video_channel"
         private const val NOTIF_ID = 4201
-        const val ACTION_CANCEL = "com.nexpid.kirkify.CANCEL_VIDEO"
+        const val ACTION_CANCEL = "xyz.nexpid.kirkify.CANCEL_VIDEO"
 
         fun start(context: Context, request: VideoJobBus.Request) {
             VideoJobBus.pendingRequest = request

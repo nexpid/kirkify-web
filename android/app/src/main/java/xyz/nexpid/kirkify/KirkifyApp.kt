@@ -1,10 +1,10 @@
-package com.nexpid.kirkify
+package xyz.nexpid.kirkify
 
 import android.app.Application
-import com.nexpid.kirkify.data.ModelManager
-import com.nexpid.kirkify.data.SettingsStore
-import com.nexpid.kirkify.data.SourceFaceRepository
-import com.nexpid.kirkify.engine.OnnxFaceEngine
+import xyz.nexpid.kirkify.data.ModelManager
+import xyz.nexpid.kirkify.data.SettingsStore
+import xyz.nexpid.kirkify.data.SourceFaceRepository
+import xyz.nexpid.kirkify.engine.OnnxFaceEngine
 
 class KirkifyApp : Application() {
     lateinit var settingsStore: SettingsStore

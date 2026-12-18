@@ -1,4 +1,4 @@
-package com.nexpid.kirkify.video
+package xyz.nexpid.kirkify.video
 
 import android.graphics.Bitmap
 import android.graphics.Matrix

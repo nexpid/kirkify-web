@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.nexpid.kirkify"
+    namespace = "xyz.nexpid.kirkify"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.nexpid.kirkify"
+        applicationId = "xyz.nexpid.kirkify"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

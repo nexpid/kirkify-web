@@ -1,9 +1,11 @@
-package com.nexpid.kirkify.ui.theme
+package xyz.nexpid.kirkify.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -19,70 +21,85 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 val KirkifyAccent = Color(0xFF4A36DD)
-val KirkifyAccentLight = Color(0xFF7B6CF6)
 val KirkifySuccess = Color(0xFF34D399)
-val KirkifyWarning = Color(0xFFFBBF24)
 val KirkifyDanger = Color(0xFFFB7185)
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFF8C7FFF),
-    onPrimary = Color(0xFF160B66),
+    primary = Color(0xFFBDB4FF),
+    onPrimary = Color(0xFF200C8F),
     primaryContainer = Color(0xFF4A36DD),
     onPrimaryContainer = Color(0xFFECE9FF),
-    secondary = Color(0xFFA79FFF),
-    onSecondary = Color(0xFF1D1559),
-    secondaryContainer = Color(0xFF282447),
-    onSecondaryContainer = Color(0xFFE0DCFF),
+    secondary = Color(0xFFC4BFFF),
+    onSecondary = Color(0xFF282061),
+    secondaryContainer = Color(0xFF2B2848),
+    onSecondaryContainer = Color(0xFFE4E0FF),
     tertiary = KirkifySuccess,
-    background = Color(0xFF0C0E17),
-    onBackground = Color(0xFFEEF0FA),
-    surface = Color(0xFF141726),
-    onSurface = Color(0xFFEEF0FA),
-    surfaceVariant = Color(0xFF1E2238),
-    onSurfaceVariant = Color(0xFF9EA5C4),
-    outline = Color(0xFF353B5B),
-    outlineVariant = Color(0xFF252A44),
+    onTertiary = Color(0xFF003824),
+    background = Color(0xFF0D0E15),
+    onBackground = Color(0xFFE9EAF4),
+    surface = Color(0xFF0D0E15),
+    onSurface = Color(0xFFE9EAF4),
+    surfaceContainerLowest = Color(0xFF08090E),
+    surfaceContainerLow = Color(0xFF141621),
+    surfaceContainer = Color(0xFF191C2A),
+    surfaceContainerHigh = Color(0xFF222538),
+    surfaceContainerHighest = Color(0xFF2C3047),
+    surfaceVariant = Color(0xFF222538),
+    onSurfaceVariant = Color(0xFFB4B7CF),
+    outline = Color(0xFF474C6B),
+    outlineVariant = Color(0xFF2A2E46),
     error = KirkifyDanger,
 )
 
 private val LightColorScheme = lightColorScheme(
     primary = KirkifyAccent,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE6E2FF),
-    onPrimaryContainer = Color(0xFF1A0D75),
-    secondary = Color(0xFF5E54B5),
+    primaryContainer = Color(0xFFE4DFFF),
+    onPrimaryContainer = Color(0xFF14056D),
+    secondary = Color(0xFF5A529B),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEEEBFA),
-    onSecondaryContainer = Color(0xFF241D5C),
-    tertiary = Color(0xFF10B981),
-    background = Color(0xFFF3F3FA),
-    onBackground = Color(0xFF16182C),
-    surface = Color.White,
-    onSurface = Color(0xFF16182C),
-    surfaceVariant = Color(0xFFECEAF9),
-    onSurfaceVariant = Color(0xFF5D6282),
-    outline = Color(0xFFC5C2E2),
-    outlineVariant = Color(0xFFE0DDF4),
-    error = Color(0xFFE11D48),
+    secondaryContainer = Color(0xFFE7E4FA),
+    onSecondaryContainer = Color(0xFF1F1856),
+    tertiary = Color(0xFF0E9F6E),
+    onTertiary = Color.White,
+    background = Color(0xFFF6F5FC),
+    onBackground = Color(0xFF171824),
+    surface = Color(0xFFF6F5FC),
+    onSurface = Color(0xFF171824),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF0EFFA),
+    surfaceContainer = Color(0xFFEAE8F6),
+    surfaceContainerHigh = Color(0xFFE2E0F0),
+    surfaceContainerHighest = Color(0xFFDAD7E8),
+    surfaceVariant = Color(0xFFE2E0F0),
+    onSurfaceVariant = Color(0xFF565973),
+    outline = Color(0xFF7B7F9E),
+    outlineVariant = Color(0xFFC8C6DC),
+    error = Color(0xFFDC2626),
 )
 
-// Extra-rounded bubbly Material 3 shapes
+// Material 3 Expressive generous rounded scale
 val KirkifyShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
     small = RoundedCornerShape(14.dp),
     medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    large = RoundedCornerShape(26.dp),
+    extraLarge = RoundedCornerShape(32.dp),
 )
 
 val KirkifyTypography = Typography(
+    headlineMedium = TextStyle(
+        fontSize = 26.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.5).sp,
+    ),
     headlineSmall = TextStyle(
         fontSize = 22.sp,
         fontWeight = FontWeight.ExtraBold,
         letterSpacing = (-0.3).sp,
     ),
     titleLarge = TextStyle(
-        fontSize = 19.sp,
+        fontSize = 20.sp,
         fontWeight = FontWeight.ExtraBold,
         letterSpacing = (-0.2).sp,
     ),
@@ -114,6 +131,7 @@ val KirkifyTypography = Typography(
 
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun KirkifyTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -135,8 +153,9 @@ fun KirkifyTheme(
         else -> LightColorScheme
     }
 
-    MaterialTheme(
+    MaterialExpressiveTheme(
         colorScheme = colorScheme,
+        motionScheme = MotionScheme.expressive(),
         typography = KirkifyTypography,
         shapes = KirkifyShapes,
         content = content,

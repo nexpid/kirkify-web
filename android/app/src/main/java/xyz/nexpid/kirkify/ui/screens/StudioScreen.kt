@@ -1,4 +1,4 @@
-package com.nexpid.kirkify.ui.screens
+package xyz.nexpid.kirkify.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -32,8 +32,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -43,13 +43,16 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -57,6 +60,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,21 +76,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.nexpid.kirkify.data.ModelSpec
-import com.nexpid.kirkify.data.SourceFaceItem
-import com.nexpid.kirkify.data.SourceMode
-import com.nexpid.kirkify.engine.QualityPreset
-import com.nexpid.kirkify.service.VideoJobStatus
-import com.nexpid.kirkify.ui.MainViewModel
-import com.nexpid.kirkify.ui.components.FaceOverlayImage
-import com.nexpid.kirkify.ui.theme.KirkifySuccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import xyz.nexpid.kirkify.data.ModelSpec
+import xyz.nexpid.kirkify.data.SourceFaceItem
+import xyz.nexpid.kirkify.data.SourceMode
+import xyz.nexpid.kirkify.engine.QualityPreset
+import xyz.nexpid.kirkify.service.VideoJobStatus
+import xyz.nexpid.kirkify.ui.MainViewModel
+import xyz.nexpid.kirkify.ui.components.FaceOverlayImage
+import xyz.nexpid.kirkify.ui.theme.KirkifySuccess
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun StudioScreen(
     viewModel: MainViewModel,
@@ -118,36 +126,38 @@ fun StudioScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // Missing models banner
         if (!requiredReady) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.secondaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
+                        .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(
+                        Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                     Column(Modifier.weight(1f)) {
                         Text("Chybí AI modely", style = MaterialTheme.typography.titleSmall)
                         Text(
                             "Stáhni mobilní modely (~280 MB) v HW & Modely.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                         )
                     }
                     Button(
                         onClick = onNavigateToModels,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     ) {
                         Text("Stáhnout")
                     }
@@ -157,15 +167,14 @@ fun StudioScreen(
 
         // Media Stage Card
         Card(
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -194,7 +203,6 @@ fun StudioScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         },
-                        shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -204,14 +212,12 @@ fun StudioScreen(
                 }
 
                 if (st.baseBitmap == null) {
-                    // Bubbly empty drop area
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                            .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
+                            .height(216.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable {
                                 mediaPicker.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
@@ -221,20 +227,20 @@ fun StudioScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(24.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(60.dp),
+                                modifier = Modifier.size(66.dp),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         Icons.Rounded.AddPhotoAlternate,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(30.dp),
+                                        modifier = Modifier.size(32.dp),
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(14.dp))
                             Text("Klepni pro výběr fotky / videa", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 "Zpracování běží 100% lokálně v telefonu",
@@ -244,7 +250,7 @@ fun StudioScreen(
                         }
                     }
                 } else {
-                    // Toolbar: Znovu / Preview (no Przed/Po slider!)
+                    // Toolbar: Znovu / Preview
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -255,7 +261,11 @@ fun StudioScreen(
                                 onClick = { viewModel.backToDetectionView() },
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                             ) {
-                                Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Spacer(Modifier.width(4.dp))
                                 Text("Detekce")
                             }
@@ -267,7 +277,6 @@ fun StudioScreen(
                             OutlinedButton(
                                 onClick = { viewModel.detectTargetFaces() },
                                 enabled = !st.isDetecting && requiredReady,
-                                shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -277,11 +286,10 @@ fun StudioScreen(
                             FilledTonalButton(
                                 onClick = { viewModel.runPreviewSwap() },
                                 enabled = !st.isGeneratingPreview && requiredReady,
-                                shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             ) {
                                 if (st.isGeneratingPreview) {
-                                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                    LoadingIndicator(modifier = Modifier.size(20.dp))
                                 } else {
                                     Text("Preview")
                                 }
@@ -294,9 +302,9 @@ fun StudioScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -321,7 +329,7 @@ fun StudioScreen(
                         }
                     }
 
-                    // Main Canvas: either translucent face detection OR swapped preview
+                    // Main Canvas
                     Box(contentAlignment = Alignment.Center) {
                         if (st.showingPreview && st.previewBitmap != null) {
                             val bmp = st.previewBitmap!!
@@ -333,7 +341,7 @@ fun StudioScreen(
                                     .fillMaxWidth()
                                     .heightIn(max = 380.dp)
                                     .aspectRatio(ratio)
-                                    .clip(RoundedCornerShape(20.dp)),
+                                    .clip(RoundedCornerShape(22.dp)),
                                 contentScale = ContentScale.Fit,
                             )
                         } else {
@@ -349,11 +357,11 @@ fun StudioScreen(
                             Box(
                                 modifier = Modifier
                                     .matchParentSize()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(Color.Black.copy(alpha = 0.45f)),
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(Color.Black.copy(alpha = 0.42f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                CircularProgressIndicator(color = Color.White)
+                                ContainedLoadingIndicator()
                             }
                         }
                     }
@@ -393,12 +401,9 @@ fun StudioScreen(
                                 Surface(
                                     onClick = { viewModel.toggleTargetFace(face.index) },
                                     shape = CircleShape,
-                                    color = if (active) KirkifySuccess.copy(alpha = 0.16f)
-                                    else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(
-                                        1.5.dp,
-                                        if (active) KirkifySuccess else MaterialTheme.colorScheme.outline,
-                                    ),
+                                    color = if (active) KirkifySuccess.copy(alpha = 0.18f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = if (active) BorderStroke(1.5.dp, KirkifySuccess) else null,
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
@@ -432,11 +437,10 @@ fun StudioScreen(
             }
         }
 
-        // Source Face Selection Card
+        // Source Face Selection Card (with M3 Expressive connected ToggleButtons!)
         Card(
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             Column(
                 modifier = Modifier
@@ -453,36 +457,36 @@ fun StudioScreen(
                     TextButton(onClick = onNavigateToFaces) { Text("Knihovna →") }
                 }
 
-                // Clean bubbly segmented mode pills (no nested border bug!)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                 ) {
-                    SourceMode.entries.forEach { mode ->
+                    val modes = SourceMode.entries
+                    modes.forEachIndexed { index, mode ->
                         val active = st.sourceMode == mode
                         val label = if (mode == SourceMode.SELECTED) {
                             "${mode.label} (${st.selectedSources.size})"
                         } else mode.label
-                        Surface(
-                            onClick = { viewModel.setSourceMode(mode) },
-                            shape = CircleShape,
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.weight(1f),
+                        ToggleButton(
+                            checked = active,
+                            onCheckedChange = { viewModel.setSourceMode(mode) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { role = Role.RadioButton },
+                            shapes = when (index) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -501,11 +505,10 @@ fun StudioScreen(
             }
         }
 
-        // Quality Presets + Collapsible Advanced + Main CTA
+        // Quality Presets (Connected ToggleButtons) + Collapsible Advanced + Main CTA
         Card(
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             Column(
                 modifier = Modifier
@@ -517,30 +520,35 @@ fun StudioScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                 ) {
-                    QualityPreset.entries.forEach { preset ->
+                    val presets = QualityPreset.entries
+                    presets.forEachIndexed { index, preset ->
                         val active = settings.qualityPreset == preset
-                        Surface(
-                            onClick = { viewModel.applyQualityPreset(preset) },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(
-                                1.5.dp,
-                                if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        ToggleButton(
+                            checked = active,
+                            onCheckedChange = { viewModel.applyQualityPreset(preset) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { role = Role.RadioButton },
+                            shapes = when (index) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                presets.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             ),
-                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                         ) {
-                            Column(
-                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(preset.label, style = MaterialTheme.typography.labelLarge)
                                 Text(
                                     preset.subtitle,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -559,15 +567,15 @@ fun StudioScreen(
 
                 // Collapsible Advanced Settings
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { advancedOpen = !advancedOpen }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -579,7 +587,7 @@ fun StudioScreen(
                         }
                         AnimatedVisibility(visible = advancedOpen) {
                             Column(
-                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
@@ -645,32 +653,26 @@ fun StudioScreen(
                 Button(
                     onClick = { viewModel.startKirkify() },
                     enabled = st.mediaUri != null && requiredReady && !st.isRenderingImage && videoJob.status != VideoJobStatus.RUNNING,
-                    shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        .height(58.dp),
+                    shapes = ButtonDefaults.shapes(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
                 ) {
                     if (st.isRenderingImage) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp,
+                        LoadingIndicator(
+                            modifier = Modifier.size(26.dp),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text("Zpracovávám…", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("Zpracovávám…")
                     } else {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Spustit Kirkify",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                        Text("Spustit Kirkify", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -679,9 +681,9 @@ fun StudioScreen(
         // Image Result Card
         st.outputImageBitmap?.let { outBmp ->
             Card(
-                shape = RoundedCornerShape(26.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, KirkifySuccess.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = BorderStroke(1.5.dp, KirkifySuccess.copy(alpha = 0.55f)),
             ) {
                 Column(
                     Modifier
@@ -698,14 +700,15 @@ fun StudioScreen(
                             .fillMaxWidth()
                             .heightIn(max = 380.dp)
                             .aspectRatio(ratio)
-                            .clip(RoundedCornerShape(18.dp)),
+                            .clip(RoundedCornerShape(20.dp)),
                         contentScale = ContentScale.Fit,
                     )
                     st.outputImageFile?.let { file ->
                         Button(
                             onClick = { viewModel.shareOutput(file, "image/png") },
-                            shape = CircleShape,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp),
                         ) {
                             Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
@@ -716,18 +719,17 @@ fun StudioScreen(
             }
         }
 
-        // Active / Finished Video Job Card (keeps last preview frame visible without layout jump!)
+        // Active / Finished Video Job Card with M3 Expressive wavy progress & stable preview frame
         if (videoJob.status != VideoJobStatus.IDLE) {
             Card(
-                shape = RoundedCornerShape(26.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -737,7 +739,7 @@ fun StudioScreen(
                         Text(
                             when (videoJob.status) {
                                 VideoJobStatus.RUNNING -> "Renderuji video (${(videoJob.progress * 100).toInt()}%)"
-                                VideoJobStatus.COMPLETED -> "Video hotovo (uloženo do Movies/Kirkify)"
+                                VideoJobStatus.COMPLETED -> "Video hotovo (Movies/Kirkify)"
                                 VideoJobStatus.CANCELLED -> "Zrušeno"
                                 VideoJobStatus.FAILED -> "Render selhal"
                                 VideoJobStatus.IDLE -> ""
@@ -747,18 +749,16 @@ fun StudioScreen(
                         if (videoJob.status == VideoJobStatus.RUNNING) {
                             OutlinedButton(
                                 onClick = { viewModel.cancelVideoRender() },
-                                shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             ) { Text("Zrušit") }
                         }
                     }
-                    LinearProgressIndicator(
+
+                    LinearWavyProgressIndicator(
                         progress = { videoJob.progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(CircleShape),
+                        modifier = Modifier.fillMaxWidth(),
                     )
+
                     Text(
                         buildString {
                             append("Snímky: ${videoJob.processedFrames}/${videoJob.totalFrames.takeIf { it > 0 } ?: "?"}")
@@ -772,14 +772,13 @@ fun StudioScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    // Fixed-height preview frame area prevents layout jumping between updates
                     if (videoJob.status == VideoJobStatus.RUNNING) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(220.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                             contentAlignment = Alignment.Center,
                         ) {
                             videoJob.lastPreview?.let { bmp ->
@@ -789,7 +788,7 @@ fun StudioScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Fit,
                                 )
-                            } ?: CircularProgressIndicator()
+                            } ?: ContainedLoadingIndicator()
                         }
                     }
 
@@ -800,8 +799,9 @@ fun StudioScreen(
                     if (videoJob.status == VideoJobStatus.COMPLETED && videoJob.outputFile != null) {
                         Button(
                             onClick = { viewModel.shareOutput(videoJob.outputFile!!, "video/mp4") },
-                            shape = CircleShape,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp),
                         ) {
                             Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
@@ -838,12 +838,12 @@ private fun QuickSourceTile(
     Box(
         modifier = Modifier
             .size(72.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(
-                width = if (active) 2.5.dp else 1.dp,
-                color = if (active) KirkifySuccess else MaterialTheme.colorScheme.outlineVariant,
-                shape = RoundedCornerShape(18.dp),
+                width = if (active) 2.5.dp else 0.dp,
+                color = if (active) KirkifySuccess else Color.Transparent,
+                shape = RoundedCornerShape(20.dp),
             )
             .clickable(onClick = onClick),
     ) {
@@ -859,7 +859,7 @@ private fun QuickSourceTile(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f))
+                .background(Color.Black.copy(alpha = 0.56f))
                 .padding(vertical = 2.dp, horizontal = 4.dp),
         ) {
             Text(

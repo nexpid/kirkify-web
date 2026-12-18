@@ -1,4 +1,4 @@
-package com.nexpid.kirkify
+package xyz.nexpid.kirkify
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -41,11 +41,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.nexpid.kirkify.ui.MainViewModel
-import com.nexpid.kirkify.ui.screens.FacesScreen
-import com.nexpid.kirkify.ui.screens.SettingsScreen
-import com.nexpid.kirkify.ui.screens.StudioScreen
-import com.nexpid.kirkify.ui.theme.KirkifyTheme
+import xyz.nexpid.kirkify.ui.MainViewModel
+import xyz.nexpid.kirkify.ui.screens.FacesScreen
+import xyz.nexpid.kirkify.ui.screens.SettingsScreen
+import xyz.nexpid.kirkify.ui.screens.StudioScreen
+import xyz.nexpid.kirkify.ui.theme.KirkifyTheme
 
 private data class NavTab(val label: String, val icon: ImageVector)
 
@@ -112,12 +112,12 @@ private fun KirkifyRoot(viewModel: MainViewModel) {
                 title = {
                     Surface(
                         shape = RoundedCornerShape(99.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Text(
                             "Kirkify",
                             style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp),
                         )
                     }
                 },
@@ -128,7 +128,7 @@ private fun KirkifyRoot(viewModel: MainViewModel) {
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 tabs.forEachIndexed { idx, tab ->
                     NavigationBarItem(
                         selected = selectedTab == idx,

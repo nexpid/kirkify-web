@@ -1,7 +1,6 @@
-package com.nexpid.kirkify.ui.screens
+package xyz.nexpid.kirkify.ui.screens
 
 import android.os.Build
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,13 +11,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -26,20 +26,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.nexpid.kirkify.data.DownloadStatus
-import com.nexpid.kirkify.data.ModelUiState
-import com.nexpid.kirkify.engine.AiBackend
-import com.nexpid.kirkify.ui.MainViewModel
-import com.nexpid.kirkify.ui.theme.KirkifySuccess
-import com.nexpid.kirkify.ui.theme.ThemeMode
+import xyz.nexpid.kirkify.data.DownloadStatus
+import xyz.nexpid.kirkify.data.ModelUiState
+import xyz.nexpid.kirkify.engine.AiBackend
+import xyz.nexpid.kirkify.ui.MainViewModel
+import xyz.nexpid.kirkify.ui.theme.KirkifySuccess
+import xyz.nexpid.kirkify.ui.theme.ThemeMode
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
     val models by viewModel.modelStates.collectAsState()
@@ -49,14 +54,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // Model Manager Card
         Card(
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             Column(
                 modifier = Modifier
@@ -79,8 +83,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     }
                     Button(
                         onClick = { viewModel.downloadRecommendedModels() },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     ) { Text("Stáhnout vše") }
                 }
 
@@ -97,9 +100,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
         // Hardware Acceleration Card
         Card(
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             Column(
                 modifier = Modifier
@@ -117,10 +119,10 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 AiBackend.entries.forEach { backend ->
                     Surface(
                         onClick = { viewModel.setAiBackend(backend) },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = if (settings.aiBackend == backend) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        } else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Row(
                             modifier = Modifier
@@ -148,9 +150,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
         // Theme & Material You Card
         Card(
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             Column(
                 modifier = Modifier
@@ -158,33 +159,38 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Vzhled (Material 3)", style = MaterialTheme.typography.titleMedium)
+                Text("Vzhled (Material 3 Expressive)", style = MaterialTheme.typography.titleMedium)
 
+                val options = listOf(
+                    ThemeMode.SYSTEM to "Systém",
+                    ThemeMode.DARK to "Tmavý",
+                    ThemeMode.LIGHT to "Světlý",
+                )
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                 ) {
-                    listOf(
-                        ThemeMode.SYSTEM to "Systém",
-                        ThemeMode.DARK to "Tmavý",
-                        ThemeMode.LIGHT to "Světlý",
-                    ).forEach { (mode, label) ->
+                    options.forEachIndexed { index, (mode, label) ->
                         val active = settings.themeMode == mode
-                        Surface(
-                            onClick = { viewModel.setThemeMode(mode) },
-                            shape = CircleShape,
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.weight(1f),
+                        ToggleButton(
+                            checked = active,
+                            onCheckedChange = { viewModel.setThemeMode(mode) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { role = Role.RadioButton },
+                            shapes = when (index) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
                         ) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            )
+                            Text(label, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -214,9 +220,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
         // Device Diagnostics Card
         Card(
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             Column(
                 Modifier
@@ -247,6 +252,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ModelRowCard(
     model: ModelUiState,
@@ -255,13 +261,13 @@ private fun ModelRowCard(
     onDelete: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -282,15 +288,13 @@ private fun ModelRowCard(
                     DownloadStatus.NOT_INSTALLED, DownloadStatus.ERROR -> {
                         Button(
                             onClick = onDownload,
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) { Text("Stáhnout") }
                     }
                     DownloadStatus.DOWNLOADING -> {
                         OutlinedButton(
                             onClick = onCancel,
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) { Text("Zrušit") }
                     }
                     DownloadStatus.INSTALLED -> {
@@ -304,12 +308,9 @@ private fun ModelRowCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (model.status == DownloadStatus.DOWNLOADING) {
-                LinearProgressIndicator(
+                LinearWavyProgressIndicator(
                     progress = { model.progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(CircleShape),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
                     "${(model.progress * 100).toInt()}% • ${"%.1f".format(model.speedMbps)} MB/s",

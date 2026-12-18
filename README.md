@@ -38,10 +38,16 @@ Moderní multiplatformní webový server a REST/WebSocket API inspirovaný [nexp
 
 Vyber si **právě jeden** extra balíček podle své grafické karty (balíčky `onnxruntime-*` se vzájemně vylučují):
 
-### NVIDIA GPU (Windows & Linux — CUDA 12)
+### NVIDIA GPU (Windows & Linux — CUDA 13, doporučeno pro nové drivery)
 
 ```bash
 uv sync --extra cuda
+```
+
+### NVIDIA GPU (Windows & Linux — CUDA 12, pro starší drivery)
+
+```bash
+uv sync --extra cuda12
 ```
 
 ### Intel iGPU / Arc GPU (Linux & Windows — OpenVINO)

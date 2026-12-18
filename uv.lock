@@ -8,6 +8,7 @@ resolution-markers = [
 conflicts = [[
     { package = "kirkify-web", extra = "cpu" },
     { package = "kirkify-web", extra = "cuda" },
+    { package = "kirkify-web", extra = "cuda12" },
     { package = "kirkify-web", extra = "directml" },
     { package = "kirkify-web", extra = "openvino" },
     { package = "kirkify-web", extra = "rocm" },
@@ -305,10 +306,22 @@ cpu = [
     { name = "onnxruntime" },
 ]
 cuda = [
+    { name = "nvidia-cublas" },
+    { name = "nvidia-cuda-nvrtc" },
+    { name = "nvidia-cuda-runtime" },
+    { name = "nvidia-cudnn-cu13" },
+    { name = "nvidia-cufft" },
+    { name = "nvidia-curand" },
+    { name = "onnxruntime-gpu", version = "1.32.0", source = { registry = "https://pypi.org/simple" } },
+]
+cuda12 = [
     { name = "nvidia-cublas-cu12" },
+    { name = "nvidia-cuda-nvrtc-cu12" },
     { name = "nvidia-cuda-runtime-cu12" },
     { name = "nvidia-cudnn-cu12" },
-    { name = "onnxruntime-gpu" },
+    { name = "nvidia-cufft-cu12" },
+    { name = "nvidia-curand-cu12" },
+    { name = "onnxruntime-gpu", version = "1.26.0", source = { registry = "https://pypi.org/simple" } },
 ]
 dev = [
     { name = "pytest" },
@@ -330,13 +343,23 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "insightface", specifier = ">=0.7.3" },
     { name = "numpy", specifier = ">=1.26.0" },
-    { name = "nvidia-cublas-cu12", marker = "extra == 'cuda'" },
-    { name = "nvidia-cuda-runtime-cu12", marker = "extra == 'cuda'" },
-    { name = "nvidia-cudnn-cu12", marker = "extra == 'cuda'" },
+    { name = "nvidia-cublas", marker = "extra == 'cuda'", specifier = ">=13.0,<14" },
+    { name = "nvidia-cublas-cu12", marker = "extra == 'cuda12'" },
+    { name = "nvidia-cuda-nvrtc", marker = "extra == 'cuda'", specifier = ">=13.0,<14" },
+    { name = "nvidia-cuda-nvrtc-cu12", marker = "extra == 'cuda12'" },
+    { name = "nvidia-cuda-runtime", marker = "extra == 'cuda'", specifier = ">=13.0,<14" },
+    { name = "nvidia-cuda-runtime-cu12", marker = "extra == 'cuda12'" },
+    { name = "nvidia-cudnn-cu12", marker = "extra == 'cuda12'" },
+    { name = "nvidia-cudnn-cu13", marker = "extra == 'cuda'", specifier = ">=9.0" },
+    { name = "nvidia-cufft", marker = "extra == 'cuda'", specifier = ">=12.0" },
+    { name = "nvidia-cufft-cu12", marker = "extra == 'cuda12'" },
+    { name = "nvidia-curand", marker = "extra == 'cuda'", specifier = ">=10.4" },
+    { name = "nvidia-curand-cu12", marker = "extra == 'cuda12'" },
     { name = "onnx", specifier = ">=1.16.0" },
     { name = "onnxruntime", marker = "extra == 'cpu'", specifier = ">=1.19.0" },
     { name = "onnxruntime-directml", marker = "sys_platform == 'win32' and extra == 'directml'", specifier = ">=1.19.0" },
-    { name = "onnxruntime-gpu", marker = "extra == 'cuda'", specifier = ">=1.19.0" },
+    { name = "onnxruntime-gpu", marker = "extra == 'cuda'", specifier = ">=1.27.0" },
+    { name = "onnxruntime-gpu", marker = "extra == 'cuda12'", specifier = ">=1.19.0,<1.27.0" },
     { name = "onnxruntime-openvino", marker = "extra == 'openvino'", specifier = ">=1.19.0" },
     { name = "onnxruntime-rocm", marker = "sys_platform == 'linux' and extra == 'rocm'", specifier = ">=1.19.0" },
     { name = "opencv-python", specifier = ">=4.10.0" },
@@ -349,7 +372,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.13.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
 ]
-provides-extras = ["cpu", "cuda", "openvino", "rocm", "directml", "dev"]
+provides-extras = ["cpu", "cuda", "cuda12", "openvino", "rocm", "directml", "dev"]
 
 [[package]]
 name = "lazy-loader"
@@ -481,6 +504,20 @@ wheels = [
 ]
 
 [[package]]
+name = "nvidia-cublas"
+version = "13.11.0.59"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-cuda-nvrtc" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/04/00/2e4c5fea10635a4c722f5d6e6b854ab6846ece521c0f78c6fe873a84e937/nvidia_cublas-13.11.0.59-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:f174229685d908a1c98313d1ac6c9acb7e5072d6c8c3830c237deb8ea3789ad8", size = 401110711, upload-time = "2026-12-07T17:07:51.173Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/ab/81288302e929641df74a6003666893b45948509493d52071c6402793b54d/nvidia_cublas-13.11.0.59-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:76ab19833fe8b305ca9ff74a83a695c893e1e8bdafa1c23c0520c12d16ba7ef8", size = 515919281, upload-time = "2026-12-07T17:07:17.489Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/c8/1cffcc871945b15f841dc38b0667cc9c47581e355765f6a334e5718bdf5f/nvidia_cublas-13.11.0.59-py3-none-win_amd64.whl", hash = "sha256:d588500dea1bbb55139862456cfb9d869c984ffd408a28f04351a47f19eec3b0", size = 382714188, upload-time = "2026-12-07T17:14:54.346Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/1c/758b2fd238664ca03d642641fd3da125a9353887df6dad58bb89d887019c/nvidia_cublas-13.11.0.59-py3-none-win_arm64.whl", hash = "sha256:8ad000cdd61a781e3af1a3ec4d3521dc1815728f0fecbe8d29d4e34b629fba9f", size = 220949031, upload-time = "2026-12-07T17:19:19.704Z" },
+]
+
+[[package]]
 name = "nvidia-cublas-cu12"
 version = "12.9.3.13"
 source = { registry = "https://pypi.org/simple" }
@@ -493,6 +530,17 @@ wheels = [
 ]
 
 [[package]]
+name = "nvidia-cuda-nvrtc"
+version = "13.5.79"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8e/1d/dcba3aded6bd4a14f9dea04e701681969a2fdfe59e8e5eeb3c5559dcc294/nvidia_cuda_nvrtc-13.5.79-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:6aa9dc4ff34175ec50027965859672e10adeab03aecf8b1cf67ca37b2764b313", size = 58985366, upload-time = "2026-12-07T17:05:20.335Z" },
+    { url = "https://files.pythonhosted.org/packages/01/5b/dec9668a39c160d6bcdfe93539b5cae04e2352c42cfadab38c28ca045f60/nvidia_cuda_nvrtc-13.5.79-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:f1ce2f4efdd0126986a4f4ad60f105fcc2f28e472b24ba5c34ded3d1d416efdd", size = 57710499, upload-time = "2026-12-07T17:05:04.741Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/ee/fe8d7ad2c5b1622f468679ac61f2d45e046c93e9c53db5a22e8049ce1a02/nvidia_cuda_nvrtc-13.5.79-py3-none-win_amd64.whl", hash = "sha256:2c0103d6359b7e4cc772545e61cc0e0c7eb2cc5c20065bd6439293f20eea969f", size = 50215425, upload-time = "2026-12-07T17:14:04.227Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/ce/bf6974d1bcb0523fa82c9bbc52fd626b3ac8ba3be8d32366e120e515ee6c/nvidia_cuda_nvrtc-13.5.79-py3-none-win_arm64.whl", hash = "sha256:a26a83e9af8c924e815812345ef89797036f37f9831eeb2f631bc45da5489304", size = 45116821, upload-time = "2026-12-07T17:18:31.605Z" },
+]
+
+[[package]]
 name = "nvidia-cuda-nvrtc-cu12"
 version = "12.9.86"
 source = { registry = "https://pypi.org/simple" }
@@ -500,6 +548,17 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/b8/85/e4af82cc9202023862090bfca4ea827d533329e925c758f0cde964cb54b7/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:210cf05005a447e29214e9ce50851e83fc5f4358df8b453155d5e1918094dcb4", size = 89568129, upload-time = "2025-06-05T20:02:41.973Z" },
     { url = "https://files.pythonhosted.org/packages/64/eb/c2295044b8f3b3b08860e2f6a912b702fc92568a167259df5dddb78f325e/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:096d4de6bda726415dfaf3198d4f5c522b8e70139c97feef5cd2ca6d4cd9cead", size = 44528905, upload-time = "2025-06-05T20:02:29.754Z" },
     { url = "https://files.pythonhosted.org/packages/52/de/823919be3b9d0ccbf1f784035423c5f18f4267fb0123558d58b813c6ec86/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl", hash = "sha256:72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349", size = 76408187, upload-time = "2025-06-05T20:12:27.819Z" },
+]
+
+[[package]]
+name = "nvidia-cuda-runtime"
+version = "13.5.76"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/20/fb/d468cb5e54331cf302a16acedef42a6776aa9c2c1755d7d7b1f06baaf275/nvidia_cuda_runtime-13.5.76-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d991289d836cc657fa16b7362da7a494a1b56d354f50d422ed42a4d29940ad19", size = 2532868, upload-time = "2026-12-07T17:03:21.984Z" },
+    { url = "https://files.pythonhosted.org/packages/88/50/3e587a53bc63b696945a9d40b61c30d4bf96d811883fd84f0b745a3981ce/nvidia_cuda_runtime-13.5.76-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:9b23c3a1cfd00e47ab730c5f74c5ae75521feb803bf4e65b7870e8b6bbff5f13", size = 2510506, upload-time = "2026-12-07T17:03:27.451Z" },
+    { url = "https://files.pythonhosted.org/packages/37/8c/a1a67a5279c74ee8c81645b7525f20fe9a7470015d5af6c6a0146a9b6977/nvidia_cuda_runtime-13.5.76-py3-none-win_amd64.whl", hash = "sha256:424d690b162ede9cfca058fb9f48a195d34cd67a424040a75fceb467b5caf9c8", size = 2799982, upload-time = "2026-12-07T17:13:32.352Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/19/9803a26ba75d3992391bdadf70621caf0162d2f1347da73618adff4db0c4/nvidia_cuda_runtime-13.5.76-py3-none-win_arm64.whl", hash = "sha256:b6012ba478ec8dd01fdb0b5bf5259d5c05bb5be1c571fb27d090d810846e0d61", size = 2778768, upload-time = "2026-12-07T17:17:59.753Z" },
 ]
 
 [[package]]
@@ -523,6 +582,92 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/4a/ee/30a74437d55f43c358a8df8b34017c724f339b229d611cfb2747d9be5d48/nvidia_cudnn_cu12-9.29.0.40-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:39ebddf6846e0a7db26fc22ce19388dfd668985ebe1f416c385f6fa1bbdf1bc7", size = 732086818, upload-time = "2026-12-04T18:51:09.547Z" },
     { url = "https://files.pythonhosted.org/packages/b0/d4/61e0dbc4673928440c8be78293ae2eb8c485889d29e71b09cc3041934c59/nvidia_cudnn_cu12-9.29.0.40-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:d9b9184290e7f9997bcd7ccaef4e992f7f736e0717755bbd6002afac611e97aa", size = 722408951, upload-time = "2026-12-04T18:55:32.85Z" },
     { url = "https://files.pythonhosted.org/packages/3e/fe/ed733d2337cdde5af83f6520778c90d5fe6bd5e5cbca16e368e8392ae5f8/nvidia_cudnn_cu12-9.29.0.40-py3-none-win_amd64.whl", hash = "sha256:69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088", size = 698319054, upload-time = "2026-12-02T21:33:17.186Z" },
+]
+
+[[package]]
+name = "nvidia-cudnn-cu13"
+version = "9.29.0.40"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-cublas" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/47/bb/55ab9fc71b3b8ca3957ca725ac494dabc619763fc50d2740b42b145e6a94/nvidia_cudnn_cu13-9.29.0.40-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:3adbba481f59362871f90aa538bb8e38821a2017e4e6853ecfd52e9057d25379", size = 582142148, upload-time = "2026-12-02T18:25:46.09Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/93/026d80a7faa58a6df3e2fbefb68f8951362d62d91ef9a7f2cea3d586612f/nvidia_cudnn_cu13-9.29.0.40-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:281e8733cf5fa4b43c062d39b4286a053567ac21f786de87a7c1794bd5e92c82", size = 498414755, upload-time = "2026-12-02T20:43:23.201Z" },
+    { url = "https://files.pythonhosted.org/packages/72/1f/be49a32a69014d8fb1d11542928deb9bb23c187c8164a3b4d091d33986a4/nvidia_cudnn_cu13-9.29.0.40-py3-none-win_amd64.whl", hash = "sha256:62d58751d449331dd064c94935a8c89b39c8812b27c10b793e1c457f7a87b0c5", size = 408467699, upload-time = "2026-12-02T21:34:34.308Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/c7/a238244ac41973287f863ec7b11a900e2d8fab1741c09d8abd2eee4b14ef/nvidia_cudnn_cu13-9.29.0.40-py3-none-win_arm64.whl", hash = "sha256:cd738126611a966646694d5915e5fc68f0299bc603c1c676b58b28e29e7d656a", size = 257751431, upload-time = "2026-12-02T20:46:23.015Z" },
+]
+
+[[package]]
+name = "nvidia-cufft"
+version = "12.5.0.65"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-nvjitlink" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1e/3e/a27f49dd98fd49e72f6f007d0c1827e14e76e31f1339e41dfabc841662bf/nvidia_cufft-12.5.0.65-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:56c1c59b7c131ae0246c1428b246a036cb5997c72c98dccc8e7af34147196637", size = 166272028, upload-time = "2026-12-07T17:08:18.898Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/fc/8a5998eb1f67f170f761589ae9b353edc0ae4ebb7ff5270d8a25db4c23f5/nvidia_cufft-12.5.0.65-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f56d38bf5c3bd3cb31328384f4070700fd145cce6e62efc3e39f587855cae4bc", size = 166236846, upload-time = "2026-12-07T17:08:34.214Z" },
+    { url = "https://files.pythonhosted.org/packages/29/cc/bcf51cdb1086e551c63af58ec0cd2d2bdf97c1e7319f7f751ef7cd028375/nvidia_cufft-12.5.0.65-py3-none-win_amd64.whl", hash = "sha256:4c14de5c90208d5d50c1e2edaa2be6777d9bc7938974a55add94606c0ce20ef7", size = 165610015, upload-time = "2026-12-07T17:15:13.851Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/f8/517c60405c6026bb9ed3a354cd74c4971fc6524818253886966bf1dc5c1b/nvidia_cufft-12.5.0.65-py3-none-win_arm64.whl", hash = "sha256:878850637c84ee01f835488e2c441e1f602d81c59df6930c75c58e7b67c73d96", size = 165389638, upload-time = "2026-12-07T17:19:35.1Z" },
+]
+
+[[package]]
+name = "nvidia-cufft-cu12"
+version = "11.4.1.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-nvjitlink-cu12" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9b/2b/76445b0af890da61b501fde30650a1a4bd910607261b209cccb5235d3daa/nvidia_cufft_cu12-11.4.1.4-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1a28c9b12260a1aa7a8fd12f5ebd82d027963d635ba82ff39a1acfa7c4c0fbcf", size = 200822453, upload-time = "2025-06-05T20:05:27.889Z" },
+    { url = "https://files.pythonhosted.org/packages/95/f4/61e6996dd20481ee834f57a8e9dca28b1869366a135e0d42e2aa8493bdd4/nvidia_cufft_cu12-11.4.1.4-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:c67884f2a7d276b4b80eb56a79322a95df592ae5e765cf1243693365ccab4e28", size = 200877592, upload-time = "2025-06-05T20:05:45.862Z" },
+    { url = "https://files.pythonhosted.org/packages/20/ee/29955203338515b940bd4f60ffdbc073428f25ef9bfbce44c9a066aedc5c/nvidia_cufft_cu12-11.4.1.4-py3-none-win_amd64.whl", hash = "sha256:8e5bfaac795e93f80611f807d42844e8e27e340e0cde270dcb6c65386d795b80", size = 200067309, upload-time = "2025-06-05T20:13:59.762Z" },
+]
+
+[[package]]
+name = "nvidia-curand"
+version = "10.4.5.76"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-cuda-runtime" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d6/f1/d52651d86e9a230a30a4e98d54788afa25848178cadc24851389797bbf7b/nvidia_curand-10.4.5.76-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:0cc963029bcf44703a51f7b5fc63f34bf2b158a754e17c1a06d985e46fde1d61", size = 77707210, upload-time = "2026-12-07T17:09:09.17Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/87/2019ee052c035e2e7d41bfd2c9eee424972b547113d6f2583d5ffb52dd95/nvidia_curand-10.4.5.76-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:7a1dc0a6779b2a2f16822b420f36b2c6b1e67efb9f498af913cd21a8acfda16b", size = 77289393, upload-time = "2026-12-07T17:09:19.926Z" },
+    { url = "https://files.pythonhosted.org/packages/49/96/71bef818c70455998976d4d45e1d270e1d231e65fa849c681564600ec2fd/nvidia_curand-10.4.5.76-py3-none-win_amd64.whl", hash = "sha256:8f74e097b9e3670f5caebf6fe244e89966bbbfb8c1b622da87f0be1b5e9adf1a", size = 77153122, upload-time = "2026-12-07T17:15:35.106Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/71/1a5b4c1f17616db51b8bf2dc852817f728e076e9557d027c05584d70120e/nvidia_curand-10.4.5.76-py3-none-win_arm64.whl", hash = "sha256:c581ec89c246b1b04352819159d981c6f26db7c2e9f4d605c3c6fb88222bd16b", size = 77110878, upload-time = "2026-12-07T17:20:10.692Z" },
+]
+
+[[package]]
+name = "nvidia-curand-cu12"
+version = "10.3.10.19"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/14/1c/2a45afc614d99558d4a773fa740d8bb5471c8398eeed925fc0fcba020173/nvidia_curand_cu12-10.3.10.19-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:de663377feb1697e1d30ed587b07d5721fdd6d2015c738d7528a6002a6134d37", size = 68292066, upload-time = "2025-05-01T19:39:13.595Z" },
+    { url = "https://files.pythonhosted.org/packages/31/44/193a0e171750ca9f8320626e8a1f2381e4077a65e69e2fb9708bd479e34a/nvidia_curand_cu12-10.3.10.19-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:49b274db4780d421bd2ccd362e1415c13887c53c214f0d4b761752b8f9f6aa1e", size = 68295626, upload-time = "2025-05-01T19:39:38.885Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/98/1bd66fd09cbe1a5920cb36ba87029d511db7cca93979e635fd431ad3b6c0/nvidia_curand_cu12-10.3.10.19-py3-none-win_amd64.whl", hash = "sha256:e8129e6ac40dc123bd948e33d3e11b4aa617d87a583fa2f21b3210e90c743cde", size = 68774847, upload-time = "2025-05-01T19:48:52.93Z" },
+]
+
+[[package]]
+name = "nvidia-nvjitlink"
+version = "13.5.79"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/09/fe593f429d7ebd80c48f62c2f15b8d73020dff8323e7894aa6daec09653a/nvidia_nvjitlink-13.5.79-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:a5921ccc7a3b110952e60bfac6b4886d296f526d51c07beeef7e51113651dcf0", size = 47296552, upload-time = "2026-12-07T17:12:23.274Z" },
+    { url = "https://files.pythonhosted.org/packages/69/57/9be4751dc799ad3ef9a21b8da87a6885b309941b3e87e84123688b546efb/nvidia_nvjitlink-13.5.79-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:65e301e7ebdad11a93179582067b56fda847f6c180471d2078817ecd6c7fbfe9", size = 46357649, upload-time = "2026-12-07T17:12:14.046Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/e0/386cbba6ed9cf24475c44c4e85275c5e3c07fdc7a398c5dc6468cacadb39/nvidia_nvjitlink-13.5.79-py3-none-win_amd64.whl", hash = "sha256:999db16f69b485ca0ce1c81fbdd28a308137662d8f6585790ab75b49510c83b8", size = 42267627, upload-time = "2026-12-07T17:17:07.146Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/35/65a0a2bca25b4bc261d1a21b9212aa533dcb9a206b937b82fbb0ebf042f4/nvidia_nvjitlink-13.5.79-py3-none-win_arm64.whl", hash = "sha256:a534ef0c7cc0fc58f682468b30e18ee4b2f91a42df1fd7d10f317df6621a9d63", size = 38552753, upload-time = "2026-12-07T17:21:45.508Z" },
+]
+
+[[package]]
+name = "nvidia-nvjitlink-cu12"
+version = "12.9.86"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/46/0c/c75bbfb967457a0b7670b8ad267bfc4fffdf341c074e0a80db06c24ccfd4/nvidia_nvjitlink_cu12-12.9.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:e3f1171dbdc83c5932a45f0f4c99180a70de9bd2718c1ab77d14104f6d7147f9", size = 39748338, upload-time = "2025-06-05T20:10:25.613Z" },
+    { url = "https://files.pythonhosted.org/packages/97/bc/2dcba8e70cf3115b400fef54f213bcd6715a3195eba000f8330f11e40c45/nvidia_nvjitlink_cu12-12.9.86-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:994a05ef08ef4b0b299829cde613a424382aff7efb08a7172c1fa616cc3af2ca", size = 39514880, upload-time = "2025-06-05T20:10:04.89Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/7e/2eecb277d8a98184d881fb98a738363fd4f14577a4d2d7f8264266e82623/nvidia_nvjitlink_cu12-12.9.86-py3-none-win_amd64.whl", hash = "sha256:cc6fcec260ca843c10e34c936921a1c426b351753587fdd638e8cff7b16bb9db", size = 35584936, upload-time = "2025-06-05T20:16:08.525Z" },
 ]
 
 [[package]]
@@ -582,8 +727,8 @@ version = "1.24.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flatbuffers" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
     { name = "packaging" },
     { name = "protobuf" },
     { name = "sympy" },
@@ -595,12 +740,38 @@ wheels = [
 
 [[package]]
 name = "onnxruntime-gpu"
-version = "1.32.0"
+version = "1.26.0"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.12'",
+    "python_full_version < '3.12'",
+]
 dependencies = [
     { name = "flatbuffers" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "packaging" },
+    { name = "protobuf" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dc/0f/696b4f94a282952239ffed39db78cb17a00ad993acd929cfac010a09759b/onnxruntime_gpu-1.26.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4fa231294c2643911d2a7d16469c4808b0bdcdc4b5f4063d3a53744ce25b683a", size = 276956564, upload-time = "2026-05-08T19:15:35.133Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/26/a417b7a1cdbbf56a389bfcd399255be23f30e5721e3e519472fe8dde9c99/onnxruntime_gpu-1.26.0-cp311-cp311-win_amd64.whl", hash = "sha256:cc5329aad02d9745cc3ae9cdb185bfa1aad242a7bf89b8c471280002ec40f98a", size = 226539455, upload-time = "2026-05-08T19:09:24.631Z" },
+    { url = "https://files.pythonhosted.org/packages/94/fd/59bee7cffaa435da44fefdeb63e29c61de4dbfa4b279852f59cd02c042ae/onnxruntime_gpu-1.26.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3c01119ed4d9449d60367fa8ccffcd02bd3fe736754284e4b198d131f54edad6", size = 276971796, upload-time = "2026-05-08T19:15:46.192Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/e4/9b378a5466ea0bed65e5beb8e09254973c580a6522810a38afbcc45e5105/onnxruntime_gpu-1.26.0-cp312-cp312-win_amd64.whl", hash = "sha256:5f49c44689894650990e4c8a857d2edafc276fbd79bba57ceb224bd18d25d491", size = 226548963, upload-time = "2026-05-08T19:09:34.925Z" },
+]
+
+[[package]]
+name = "onnxruntime-gpu"
+version = "1.32.0"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.12'",
+    "python_full_version < '3.12'",
+]
+dependencies = [
+    { name = "flatbuffers" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
     { name = "packaging" },
     { name = "protobuf" },
 ]
@@ -619,8 +790,8 @@ version = "1.24.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flatbuffers" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
     { name = "packaging" },
     { name = "protobuf" },
     { name = "sympy" },

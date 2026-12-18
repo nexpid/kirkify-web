@@ -24,9 +24,21 @@ cpu = [
     "onnxruntime>=1.19.0",
 ]
 cuda = [
-    "onnxruntime-gpu>=1.19.0",
+    "onnxruntime-gpu>=1.27.0",
+    "nvidia-cublas>=13.0,<14",
+    "nvidia-cuda-runtime>=13.0,<14",
+    "nvidia-curand>=10.4",
+    "nvidia-cufft>=12.0",
+    "nvidia-cuda-nvrtc>=13.0,<14",
+    "nvidia-cudnn-cu13>=9.0",
+]
+cuda12 = [
+    "onnxruntime-gpu>=1.19.0,<1.27.0",
     "nvidia-cublas-cu12",
     "nvidia-cuda-runtime-cu12",
+    "nvidia-curand-cu12",
+    "nvidia-cufft-cu12",
+    "nvidia-cuda-nvrtc-cu12",
     "nvidia-cudnn-cu12",
 ]
 openvino = [
@@ -58,6 +70,7 @@ conflicts = [
     [
         { extra = "cpu" },
         { extra = "cuda" },
+        { extra = "cuda12" },
         { extra = "openvino" },
         { extra = "rocm" },
         { extra = "directml" },

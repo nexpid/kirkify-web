@@ -108,6 +108,11 @@ class ONNXFaceEnhancer:
             restored_bgr, float(blend), crop_bgr, float(1.0 - blend), 0.0
         )
 
+        # Ultra-HD subtle unsharp-mask crispness when blend is near maximum
+        if blend >= 0.92:
+            blur = cv2.GaussianBlur(blended_crop, (0, 0), sigmaX=1.2)
+            blended_crop = cv2.addWeighted(blended_crop, 1.22, blur, -0.22, 0.0)
+
         # Inverse warp back to full frame using a smooth feathered mask
         inv_affine = cv2.invertAffineTransform(affine)
         h, w = frame_bgr.shape[:2]

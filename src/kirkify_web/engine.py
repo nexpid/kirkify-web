@@ -278,8 +278,12 @@ class KirkifyEngine:
             self._face_analysis = fa
             self._swapper = sw
             self._loaded_provider_key = (actual_mode, req_det_size, round(req_det_thresh, 3))
-            self._active_ai_mode = actual_mode
             self._active_providers_report = self._collect_providers(fa, sw)
+            # Reflect the actual runtime provider if ONNX Runtime fell back to CPU
+            sw_provs = self._active_providers_report.get("inswapper", [])
+            if sw_provs and sw_provs[0] == "CPUExecutionProvider":
+                actual_mode = "cpu"
+            self._active_ai_mode = actual_mode
             # Force enhancer reload if AI provider changed
             if self._loaded_enhancer_key and self._loaded_enhancer_key[1] != actual_mode:
                 self._enhancer = None
@@ -382,6 +386,12 @@ class KirkifyEngine:
         )
         with self._inference_lock:
             faces = fa.get(img_bgr)
+        if not faces and det_size is not None and int(det_size) != 640:
+            fa_640, _ = self.ensure_core_loaded(
+                ai_provider=ai_provider, det_size=640, det_thresh=det_thresh
+            )
+            with self._inference_lock:
+                faces = fa_640.get(img_bgr)
         # Sort left-to-right by x1 for stable indexing
         faces.sort(key=lambda f: (float(f.bbox[0]), float(f.bbox[1])))
         return faces
@@ -447,6 +457,13 @@ class KirkifyEngine:
 
         with self._inference_lock:
             faces = fa.get(frame_bgr)
+        # Fallback to standard 640x640 detection if non-standard det_size missed all faces
+        if not faces and det_size is not None and int(det_size) != 640:
+            fa_640, _ = self.ensure_core_loaded(
+                ai_provider=ai_provider, det_size=640, det_thresh=det_thresh
+            )
+            with self._inference_lock:
+                faces = fa_640.get(frame_bgr)
         faces.sort(key=lambda f: (float(f.bbox[0]), float(f.bbox[1])))
         if not faces:
             return frame_bgr, 0

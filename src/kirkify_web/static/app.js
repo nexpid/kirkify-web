@@ -1,4 +1,4 @@
-// Kirkify Web Frontend — Vanilla ES6 SPA (Canvas face-box preview, video scrubber, WS queue)
+// Kirkify Web Frontend — Bubbly ES6 SPA (Translucent face boxes, presets, theme toggle, WS queue)
 
 const state = {
   apiKey: localStorage.getItem("kirkify_api_key") || "",
@@ -9,14 +9,17 @@ const state = {
   requiredModelsReady: false,
   sources: { presets: [], builtins: [], customs: [] },
   selectedSources: [], // [{ source_id, face_index }]
-  media: null, // uploaded target media metadata
-  detectResult: null, // latest detection payload
+  media: null,
+  detectResult: null,
   selectedTargetFaces: new Set(),
+  hoveredTargetFace: null,
   jobs: [],
   activeStudioJobId: null,
   ws: null,
   modalSourceId: null,
   modalSourceFaces: [],
+  hoveredModalFace: null,
+  activePreset: "hd",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -58,6 +61,186 @@ function toast(message, type = "info") {
   $("toast-container").appendChild(el);
   setTimeout(() => el.remove(), 4200);
 }
+
+// ==================== Theme Toggle (Soft Dark / Light Bubbly) ====================
+
+function applyTheme(theme) {
+  const normalized = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = normalized;
+  localStorage.setItem("kirkify_theme", normalized);
+  $("btn-theme-toggle").textContent = normalized === "light" ? "☀️" : "🌙";
+  $("btn-theme-toggle").title =
+    normalized === "light" ? "Přepnout na tmavý režim" : "Přepnout na světlý režim";
+}
+
+$("btn-theme-toggle").addEventListener("click", () => {
+  const current = document.documentElement.dataset.theme || "dark";
+  applyTheme(current === "dark" ? "light" : "dark");
+});
+
+applyTheme(localStorage.getItem("kirkify_theme") || "dark");
+
+// ==================== Canvas Helpers: Translucent Rounded Face Boxes ====================
+
+function traceRoundedRect(ctx, x, y, w, h, radius) {
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawTranslucentFaceBox(ctx, { x, y, w, h, label, active, hovered, mode = "target" }) {
+  const radius = Math.min(20, Math.max(8, Math.min(w, h) * 0.16));
+
+  let fillStyle;
+  let strokeStyle;
+  let badgeBg;
+  let badgeText;
+  let glowColor;
+
+  if (active) {
+    fillStyle = hovered ? "rgba(52, 211, 153, 0.34)" : "rgba(52, 211, 153, 0.21)";
+    strokeStyle = hovered ? "rgba(52, 211, 153, 0.98)" : "rgba(52, 211, 153, 0.78)";
+    badgeBg = "rgba(16, 185, 129, 0.92)";
+    badgeText = "#031c12";
+    glowColor = "rgba(52, 211, 153, 0.45)";
+  } else if (mode === "source") {
+    fillStyle = hovered ? "rgba(74, 54, 221, 0.32)" : "rgba(74, 54, 221, 0.20)";
+    strokeStyle = hovered ? "rgba(126, 111, 245, 0.98)" : "rgba(126, 111, 245, 0.72)";
+    badgeBg = "rgba(74, 54, 221, 0.92)";
+    badgeText = "#ffffff";
+    glowColor = "rgba(74, 54, 221, 0.35)";
+  } else {
+    fillStyle = hovered ? "rgba(148, 163, 184, 0.28)" : "rgba(148, 163, 184, 0.15)";
+    strokeStyle = hovered ? "rgba(226, 232, 240, 0.85)" : "rgba(148, 163, 184, 0.55)";
+    badgeBg = "rgba(30, 41, 59, 0.82)";
+    badgeText = "#e2e8f0";
+    glowColor = "transparent";
+  }
+
+  ctx.save();
+  // Soft translucent fill
+  traceRoundedRect(ctx, x, y, w, h, radius);
+  ctx.fillStyle = fillStyle;
+  ctx.fill();
+
+  // Subtle glow + thin rounded border
+  if (active || hovered) {
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = hovered ? 16 : 9;
+  }
+  ctx.lineWidth = hovered ? 2.5 : 1.75;
+  ctx.strokeStyle = strokeStyle;
+  ctx.stroke();
+  ctx.restore();
+
+  // Floating pill badge above (or inside top-left if near canvas top edge)
+  ctx.save();
+  ctx.font = "700 11.5px -apple-system, BlinkMacSystemFont, sans-serif";
+  const padX = 9;
+  const pillH = 22;
+  const pillW = ctx.measureText(label).width + padX * 2;
+  const px = Math.min(Math.max(4, x), Math.max(4, ctx.canvas.width - pillW - 4));
+  const py = y >= pillH + 6 ? y - pillH - 6 : y + 6;
+
+  traceRoundedRect(ctx, px, py, pillW, pillH, pillH / 2);
+  ctx.fillStyle = badgeBg;
+  ctx.fill();
+
+  ctx.fillStyle = badgeText;
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, px + padX, py + pillH / 2 + 0.5);
+  ctx.restore();
+}
+
+function findFaceAtPointer(canvas, faces, clientX, clientY) {
+  if (!faces || !faces.length) return null;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const nx = (clientX - rect.left) / rect.width;
+  const ny = (clientY - rect.top) / rect.height;
+  for (const f of faces) {
+    const [nx1, ny1, nx2, ny2] = f.bbox_norm;
+    if (nx >= nx1 && nx <= nx2 && ny >= ny1 && ny <= ny2) {
+      return f;
+    }
+  }
+  return null;
+}
+
+// ==================== Quality Presets ====================
+
+const QUALITY_PRESETS = {
+  fast: {
+    label: "Rychlá",
+    enhancer: "none",
+    enhancer_blend: 0,
+    det_size: 320,
+    mask_feather: 12,
+    color_match: true,
+    crf: 23,
+  },
+  hd: {
+    label: "HD",
+    enhancer: "gfpgan_1.4",
+    enhancer_blend: 80,
+    det_size: 640,
+    mask_feather: 15,
+    color_match: true,
+    crf: 20,
+  },
+  ultra: {
+    label: "Ultra HD",
+    enhancer: "gfpgan_1.4",
+    enhancer_blend: 100,
+    det_size: 640,
+    mask_feather: 15,
+    color_match: true,
+    crf: 15,
+  },
+};
+
+function applyQualityPreset(presetKey) {
+  const p = QUALITY_PRESETS[presetKey];
+  if (!p) return;
+  state.activePreset = presetKey;
+  $("sel-enhancer").value = p.enhancer;
+  $("rng-enh-blend").value = String(p.enhancer_blend);
+  $("val-enh-blend").textContent = `${p.enhancer_blend}%`;
+  $("sel-det-size").value = String(p.det_size);
+  $("rng-mask-feather").value = String(p.mask_feather);
+  $("val-mask-feather").textContent = `${p.mask_feather}%`;
+  $("chk-color-match").checked = p.color_match;
+  $("rng-crf").value = String(p.crf);
+  $("val-crf").textContent = String(p.crf);
+  syncPresetHighlight(presetKey);
+  updateEnhancerWarning();
+}
+
+function syncPresetHighlight(presetKey) {
+  document.querySelectorAll(".preset-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.preset === presetKey);
+  });
+  const badge = $("quality-badge");
+  badge.textContent = QUALITY_PRESETS[presetKey]?.label || "Vlastní";
+}
+
+function detectCurrentPreset() {
+  const enh = $("sel-enhancer").value;
+  const blend = Number($("rng-enh-blend").value);
+  if (enh === "none") return "fast";
+  if (blend >= 92) return "ultra";
+  if (enh === "gfpgan_1.4" && blend >= 65 && blend < 92) return "hd";
+  return "custom";
+}
+
+document.querySelectorAll(".preset-btn").forEach((btn) => {
+  btn.addEventListener("click", () => applyQualityPreset(btn.dataset.preset));
+});
 
 // ==================== Tabs & Navigation ====================
 
@@ -106,6 +289,13 @@ $("btn-submit-api-key").addEventListener("click", async () => {
 
 // ==================== WebSocket Live Events ====================
 
+function setWsStatus(online) {
+  const pill = $("pill-ws");
+  pill.className = `status-dot-pill ${online ? "ok" : "warn"}`;
+  const txt = pill.querySelector(".ws-text");
+  if (txt) txt.textContent = online ? "Live" : "Offline";
+}
+
 function connectWebSocket() {
   if (state.ws) {
     try {
@@ -121,14 +311,9 @@ function connectWebSocket() {
   const ws = new WebSocket(url);
   state.ws = ws;
 
-  ws.onopen = () => {
-    $("pill-ws").textContent = "WS Live";
-    $("pill-ws").className = "status-pill ok";
-  };
-
+  ws.onopen = () => setWsStatus(true);
   ws.onclose = () => {
-    $("pill-ws").textContent = "WS Offline";
-    $("pill-ws").className = "status-pill warn";
+    setWsStatus(false);
     setTimeout(() => {
       if (state.ws === ws) connectWebSocket();
     }, 3000);
@@ -152,7 +337,7 @@ function connectWebSocket() {
         upsertJob(msg.data);
       }
     } catch {
-      // ignore malformed message
+      // ignore
     }
   };
 }
@@ -170,8 +355,16 @@ function upsertModel(model) {
 
 function upsertJob(job) {
   const idx = state.jobs.findIndex((j) => j.id === job.id);
-  if (idx >= 0) state.jobs[idx] = job;
-  else state.jobs.unshift(job);
+  if (idx >= 0) {
+    const prev = state.jobs[idx];
+    // Keep the last rendered preview frame visible between periodic preview updates
+    if (job.status === "running" && !job.preview_frame && prev.preview_frame) {
+      job = { ...job, preview_frame: prev.preview_frame };
+    }
+    state.jobs[idx] = job;
+  } else {
+    state.jobs.unshift(job);
+  }
   renderJobs();
   if (state.activeStudioJobId === job.id) {
     renderStudioActiveJob(job);
@@ -212,6 +405,8 @@ function applySettingsToUI(s) {
   $("val-crf").textContent = String(s.video_crf ?? 20);
   $("rng-workers").value = String(s.workers || 4);
   $("val-workers").textContent = String(s.workers || 4);
+
+  syncPresetHighlight(detectCurrentPreset());
   updateEnhancerWarning();
 }
 
@@ -228,7 +423,6 @@ function renderHardware(hw) {
   $("pill-ffmpeg").textContent = `FFmpeg: ${ff.available ? ffLabel : "CHYBÍ"}`;
   $("pill-ffmpeg").className = `status-pill ${ff.available ? "ok" : "warn"}`;
 
-  // Annotate AI select options with availability
   const modes = onnx.supported_modes || {};
   Array.from($("cfg-ai-provider").options).forEach((opt) => {
     if (opt.value === "auto") return;
@@ -237,7 +431,6 @@ function renderHardware(hw) {
     opt.textContent = `${modes[opt.value] ? "✓" : "✗"} ${base}`;
   });
 
-  // Annotate FFmpeg select options
   const workingEnc = ff.working_encoders || {};
   Array.from($("cfg-ffmpeg-accel").options).forEach((opt) => {
     if (opt.value === "auto") return;
@@ -253,7 +446,7 @@ function renderHardware(hw) {
     .join("<br/>");
 
   const notesHtml = (onnx.notes || [])
-    .map((n) => `<div class="warn-text">⚠ ${escapeHtml(n)}</div>`)
+    .map((n) => `<div class="warn-bubble">⚠ ${escapeHtml(n)}</div>`)
     .join("");
 
   $("hw-diagnostics").innerHTML = `
@@ -374,7 +567,7 @@ function renderModels() {
       ${(m.status === "downloading" || m.status === "extracting")
         ? `<div class="progress-track"><div class="progress-fill" style="width:${m.progress}%"></div></div>`
         : ""}
-      ${m.error ? `<div class="warn-text">${escapeHtml(m.error)}</div>` : ""}
+      ${m.error ? `<div class="warn-bubble">${escapeHtml(m.error)}</div>` : ""}
     `;
     list.appendChild(card);
   }
@@ -448,7 +641,6 @@ function renderSourcePickers() {
   $("selected-sources-count").textContent = String(state.selectedSources.length);
   const all = [...(state.sources.customs || []), ...(state.sources.builtins || [])];
 
-  // Quick grid in Studio sidebar
   const quick = $("quick-source-picker");
   quick.innerHTML = "";
   for (const item of all) {
@@ -468,7 +660,6 @@ function renderSourcePickers() {
     quick.appendChild(el);
   }
 
-  // Full Library Tab
   renderLibraryGrid($("custom-faces-grid"), state.sources.customs || [], true);
   renderLibraryGrid($("builtin-faces-grid"), state.sources.builtins || [], false);
 }
@@ -542,10 +733,11 @@ $("input-source-file").addEventListener("change", async (e) => {
   }
 });
 
-// Source Face Inspector Modal
+// Source Face Inspector Modal (with Translucent Rounded Boxes + Hover)
 async function openSourceInspector(item) {
   state.modalSourceId = item.id;
   state.modalSourceFaces = [];
+  state.hoveredModalFace = null;
   $("source-modal-title").textContent = `Zdroj: ${item.name}`;
   $("source-modal-faces").innerHTML = `<span class="muted-text">Detekuji obličeje…</span>`;
   $("source-modal").classList.remove("hidden");
@@ -554,7 +746,7 @@ async function openSourceInspector(item) {
   imgEl.src = withApiKeyUrl(item.image_url);
 
   if (!state.requiredModelsReady) {
-    $("source-modal-faces").innerHTML = `<div class="warn-text">Pro detekci obličejů nejprve stáhni povinné modely (buffalo_l, inswapper_128).</div>`;
+    $("source-modal-faces").innerHTML = `<div class="warn-bubble">Pro detekci obličejů nejprve stáhni povinné modely (buffalo_l, inswapper_128).</div>`;
     return;
   }
 
@@ -562,12 +754,12 @@ async function openSourceInspector(item) {
     const res = await apiFetch(`/api/v1/faces/${item.id}/detect`, { method: "POST" });
     state.modalSourceFaces = res.faces || [];
     const draw = () => drawSourceModalOverlay();
-    if (imgEl.complete) draw();
-    else imgEl.onload = draw;
+    if (imgEl.complete && imgEl.naturalWidth > 0) draw();
+    imgEl.onload = draw;
     renderSourceModalChips();
     await loadSources();
   } catch (e) {
-    $("source-modal-faces").innerHTML = `<div class="warn-text">${escapeHtml(e.message)}</div>`;
+    $("source-modal-faces").innerHTML = `<div class="warn-bubble">${escapeHtml(e.message)}</div>`;
   }
 }
 
@@ -582,39 +774,43 @@ function drawSourceModalOverlay() {
 
   for (const f of state.modalSourceFaces) {
     const [nx1, ny1, nx2, ny2] = f.bbox_norm;
-    const x = nx1 * canvas.width;
-    const y = ny1 * canvas.height;
-    const w = (nx2 - nx1) * canvas.width;
-    const h = (ny2 - ny1) * canvas.height;
     const selected = isSourceSelected(state.modalSourceId, f.index);
-
-    ctx.strokeStyle = selected ? "#22c55e" : "#5b8cff";
-    ctx.lineWidth = selected ? 3 : 2;
-    ctx.strokeRect(x, y, w, h);
-
-    const label = `#${f.index} (${Math.round(f.score * 100)}%)`;
-    ctx.font = "bold 12px sans-serif";
-    const tw = ctx.measureText(label).width + 10;
-    ctx.fillStyle = selected ? "#22c55e" : "#5b8cff";
-    ctx.fillRect(x, Math.max(0, y - 20), tw, 20);
-    ctx.fillStyle = "#04101f";
-    ctx.fillText(label, x + 5, Math.max(14, y - 6));
+    const hovered = state.hoveredModalFace === f.index;
+    drawTranslucentFaceBox(ctx, {
+      x: nx1 * canvas.width,
+      y: ny1 * canvas.height,
+      w: (nx2 - nx1) * canvas.width,
+      h: (ny2 - ny1) * canvas.height,
+      label: `#${f.index} • ${Math.round(f.score * 100)}%`,
+      active: selected,
+      hovered,
+      mode: "source",
+    });
   }
 }
 
-$("source-modal-canvas").addEventListener("click", (e) => {
-  const canvas = $("source-modal-canvas");
-  const rect = canvas.getBoundingClientRect();
-  const nx = (e.clientX - rect.left) / rect.width;
-  const ny = (e.clientY - rect.top) / rect.height;
-  for (const f of state.modalSourceFaces) {
-    const [nx1, ny1, nx2, ny2] = f.bbox_norm;
-    if (nx >= nx1 && nx <= nx2 && ny >= ny1 && ny <= ny2) {
-      toggleSourceSelection(state.modalSourceId, f.index);
-      drawSourceModalOverlay();
-      renderSourceModalChips();
-      break;
-    }
+const sourceModalCanvas = $("source-modal-canvas");
+sourceModalCanvas.addEventListener("mousemove", (e) => {
+  const hit = findFaceAtPointer(sourceModalCanvas, state.modalSourceFaces, e.clientX, e.clientY);
+  const nextHover = hit ? hit.index : null;
+  sourceModalCanvas.style.cursor = hit ? "pointer" : "default";
+  if (nextHover !== state.hoveredModalFace) {
+    state.hoveredModalFace = nextHover;
+    drawSourceModalOverlay();
+  }
+});
+sourceModalCanvas.addEventListener("mouseleave", () => {
+  if (state.hoveredModalFace !== null) {
+    state.hoveredModalFace = null;
+    drawSourceModalOverlay();
+  }
+});
+sourceModalCanvas.addEventListener("click", (e) => {
+  const hit = findFaceAtPointer(sourceModalCanvas, state.modalSourceFaces, e.clientX, e.clientY);
+  if (hit) {
+    toggleSourceSelection(state.modalSourceId, hit.index);
+    drawSourceModalOverlay();
+    renderSourceModalChips();
   }
 });
 
@@ -636,6 +832,14 @@ function renderSourceModalChips() {
         <span>${selected ? "Vybráno pro swap" : `Jistota ${Math.round(f.score * 100)}%`}</span>
       </div>
     `;
+    chip.addEventListener("mouseenter", () => {
+      state.hoveredModalFace = f.index;
+      drawSourceModalOverlay();
+    });
+    chip.addEventListener("mouseleave", () => {
+      state.hoveredModalFace = null;
+      drawSourceModalOverlay();
+    });
     chip.addEventListener("click", () => {
       toggleSourceSelection(state.modalSourceId, f.index);
       drawSourceModalOverlay();
@@ -682,6 +886,7 @@ async function handleTargetUpload(file) {
     state.media = media;
     state.detectResult = null;
     state.selectedTargetFaces.clear();
+    state.hoveredTargetFace = null;
     setupMediaWorkspace(media);
     if (state.requiredModelsReady) {
       await runFaceDetection();
@@ -718,7 +923,6 @@ function setupMediaWorkspace(media) {
   }
 
   setStageView("detect");
-  $("view-compare-btn").disabled = true;
   $("detected-faces-list").innerHTML = "";
   $("detected-count").textContent = "0";
   updateStartButtonState();
@@ -731,10 +935,11 @@ $("btn-clear-media").addEventListener("click", async () => {
   state.media = null;
   state.detectResult = null;
   state.selectedTargetFaces.clear();
+  state.hoveredTargetFace = null;
   $("media-dropzone").classList.remove("hidden");
   $("media-workspace").classList.add("hidden");
   $("btn-clear-media").classList.add("hidden");
-  $("media-meta-text").textContent = "Nahraj fotku (JPG/PNG/WebP) nebo video (MP4/MOV/MKV/WebM)";
+  $("media-meta-text").textContent = "Nahraj fotku nebo video a vyber obličeje k výměně";
   updateStartButtonState();
 });
 
@@ -759,7 +964,7 @@ $("btn-run-detect").addEventListener("click", () => runFaceDetection());
 async function runFaceDetection() {
   if (!state.media) return;
   if (!state.requiredModelsReady) {
-    toast("Nejprve stáhni povinné AI modely v sekci Hardware & Modely.", "error");
+    toast("Nejprve stáhni povinné AI modely v sekci HW & Modely.", "error");
     return;
   }
   setStageView("detect");
@@ -777,13 +982,10 @@ async function runFaceDetection() {
     });
     state.detectResult = res;
     state.selectedTargetFaces = new Set((res.faces || []).map((f) => f.index));
+    state.hoveredTargetFace = null;
 
     const imgEl = $("preview-base-img");
-    if (res.frame_image) {
-      imgEl.src = res.frame_image;
-    } else {
-      imgEl.src = withApiKeyUrl(state.media.url);
-    }
+    imgEl.src = res.frame_image ? res.frame_image : withApiKeyUrl(state.media.url);
 
     const redraw = () => drawTargetDetectionOverlay();
     if (imgEl.complete && imgEl.naturalWidth > 0) redraw();
@@ -812,25 +1014,18 @@ function drawTargetDetectionOverlay() {
 
   for (const f of faces) {
     const [nx1, ny1, nx2, ny2] = f.bbox_norm;
-    const x = nx1 * canvas.width;
-    const y = ny1 * canvas.height;
-    const w = (nx2 - nx1) * canvas.width;
-    const h = (ny2 - ny1) * canvas.height;
     const active = swapAll || state.selectedTargetFaces.has(f.index);
-
-    ctx.strokeStyle = active ? "#22c55e" : "#64748b";
-    ctx.lineWidth = active ? 3 : 2;
-    ctx.setLineDash(active ? [] : [6, 4]);
-    ctx.strokeRect(x, y, w, h);
-    ctx.setLineDash([]);
-
-    const label = `#${f.index} • ${Math.round(f.score * 100)}%`;
-    ctx.font = "bold 12px sans-serif";
-    const tw = ctx.measureText(label).width + 10;
-    ctx.fillStyle = active ? "#22c55e" : "#475569";
-    ctx.fillRect(x, Math.max(0, y - 20), tw, 20);
-    ctx.fillStyle = active ? "#04160a" : "#e2e8f0";
-    ctx.fillText(label, x + 5, Math.max(14, y - 6));
+    const hovered = state.hoveredTargetFace === f.index;
+    drawTranslucentFaceBox(ctx, {
+      x: nx1 * canvas.width,
+      y: ny1 * canvas.height,
+      w: (nx2 - nx1) * canvas.width,
+      h: (ny2 - ny1) * canvas.height,
+      label: `#${f.index} • ${Math.round(f.score * 100)}%`,
+      active,
+      hovered,
+      mode: "target",
+    });
   }
 }
 
@@ -839,26 +1034,31 @@ window.addEventListener("resize", () => {
   drawSourceModalOverlay();
 });
 
-$("detect-overlay-canvas").addEventListener("click", (e) => {
+const targetCanvas = $("detect-overlay-canvas");
+targetCanvas.addEventListener("mousemove", (e) => {
   const faces = state.detectResult?.faces || [];
-  if (!faces.length) return;
-  const canvas = $("detect-overlay-canvas");
-  const rect = canvas.getBoundingClientRect();
-  const nx = (e.clientX - rect.left) / rect.width;
-  const ny = (e.clientY - rect.top) / rect.height;
-
-  for (const f of faces) {
-    const [nx1, ny1, nx2, ny2] = f.bbox_norm;
-    if (nx >= nx1 && nx <= nx2 && ny >= ny1 && ny <= ny2) {
-      toggleTargetFace(f.index);
-      break;
-    }
+  const hit = findFaceAtPointer(targetCanvas, faces, e.clientX, e.clientY);
+  const nextHover = hit ? hit.index : null;
+  targetCanvas.style.cursor = hit ? "pointer" : "default";
+  if (nextHover !== state.hoveredTargetFace) {
+    state.hoveredTargetFace = nextHover;
+    drawTargetDetectionOverlay();
   }
+});
+targetCanvas.addEventListener("mouseleave", () => {
+  if (state.hoveredTargetFace !== null) {
+    state.hoveredTargetFace = null;
+    drawTargetDetectionOverlay();
+  }
+});
+targetCanvas.addEventListener("click", (e) => {
+  const faces = state.detectResult?.faces || [];
+  const hit = findFaceAtPointer(targetCanvas, faces, e.clientX, e.clientY);
+  if (hit) toggleTargetFace(hit.index);
 });
 
 function toggleTargetFace(idx) {
   if ($("chk-swap-all").checked) {
-    // Switching from swap-all to selective: keep only clicked face or toggle off clicked
     $("chk-swap-all").checked = false;
     state.selectedTargetFaces.delete(idx);
   } else if (state.selectedTargetFaces.has(idx)) {
@@ -886,7 +1086,7 @@ function renderDetectedTargetChips() {
   $("video-tracking-row").classList.toggle("hidden", !showTracking);
 
   if (!faces.length) {
-    list.innerHTML = `<span class="muted-text">Žádné obličeje nedetekovány. Zkus snížit práh detekce nebo posunout čas videa.</span>`;
+    list.innerHTML = `<span class="muted-text">Žádné obličeje nedetekovány. Zkus snížit práh v Pokročilém nastavení nebo posunout čas videa.</span>`;
     return;
   }
 
@@ -901,28 +1101,30 @@ function renderDetectedTargetChips() {
         <span>${active ? "Vyměnit" : "Přeskočit"} • ${Math.round(f.score * 100)}%</span>
       </div>
     `;
+    chip.addEventListener("mouseenter", () => {
+      state.hoveredTargetFace = f.index;
+      drawTargetDetectionOverlay();
+    });
+    chip.addEventListener("mouseleave", () => {
+      state.hoveredTargetFace = null;
+      drawTargetDetectionOverlay();
+    });
     chip.addEventListener("click", () => toggleTargetFace(f.index));
     list.appendChild(chip);
   }
 }
 
-// ==================== 1-Frame HD Swap Preview ====================
+// ==================== 1-Frame Preview ====================
 
 function setStageView(mode) {
-  $("view-detect-btn").classList.toggle("active", mode === "detect");
-  $("view-compare-btn").classList.toggle("active", mode === "compare");
-  $("detect-view-wrap").classList.toggle("hidden", mode !== "detect");
-  $("compare-view-wrap").classList.toggle("hidden", mode !== "compare");
+  const isPreview = mode === "preview";
+  $("detect-view-wrap").classList.toggle("hidden", isPreview);
+  $("preview-view-wrap").classList.toggle("hidden", !isPreview);
+  $("btn-back-detect").classList.toggle("hidden", !isPreview);
+  $("preview-meta-pill").classList.toggle("hidden", !isPreview);
 }
 
-$("view-detect-btn").addEventListener("click", () => setStageView("detect"));
-$("view-compare-btn").addEventListener("click", () => setStageView("compare"));
-
-$("compare-slider").addEventListener("input", () => {
-  const pct = Number($("compare-slider").value);
-  $("compare-before-clip").style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
-  $("compare-divider").style.left = `${pct}%`;
-});
+$("btn-back-detect").addEventListener("click", () => setStageView("detect"));
 
 function getSelectedSourceMode() {
   return document.querySelector('input[name="source-mode"]:checked')?.value || "kirk_hd_avg";
@@ -936,7 +1138,7 @@ $("btn-run-preview").addEventListener("click", async () => {
   }
   const btn = $("btn-run-preview");
   btn.disabled = true;
-  btn.textContent = "Generuji preview…";
+  btn.textContent = "Generuji…";
   try {
     const timestamp = state.media.kind === "video" ? Number($("video-scrub-slider").value || 0) : 0;
     const res = await apiFetch(`/api/v1/media/${state.media.id}/preview-swap`, {
@@ -956,17 +1158,15 @@ $("btn-run-preview").addEventListener("click", async () => {
         color_match: $("chk-color-match").checked,
       }),
     });
-    $("compare-before-img").src = res.before_image;
-    $("compare-after-img").src = res.after_image;
-    $("compare-meta").textContent = `${res.swapped_count} obličej(ů) • ${res.elapsed_ms} ms • ${res.source_label}`;
-    $("view-compare-btn").disabled = false;
-    setStageView("compare");
+    $("preview-result-img").src = res.after_image;
+    $("preview-meta-pill").textContent = `${res.swapped_count} obličej(ů) • ${res.elapsed_ms} ms • ${res.source_label}`;
+    setStageView("preview");
     updateEnginePill(res.engine);
   } catch (e) {
     toast(e.message, "error");
   } finally {
     btn.disabled = false;
-    btn.textContent = "1-Frame HD Preview";
+    btn.textContent = "Preview";
   }
 });
 
@@ -1061,8 +1261,11 @@ function renderStudioActiveJob(job) {
 
   if (job.status === "running" && job.preview_frame) {
     $("studio-job-preview").classList.remove("hidden");
-    $("studio-job-preview-img").src = job.preview_frame;
-  } else {
+    const previewImg = $("studio-job-preview-img");
+    if (previewImg.src !== job.preview_frame) {
+      previewImg.src = job.preview_frame;
+    }
+  } else if (job.status !== "running") {
     $("studio-job-preview").classList.add("hidden");
   }
 
@@ -1145,7 +1348,7 @@ function renderJobs() {
       </div>
       <div class="progress-track"><div class="progress-fill" style="width:${job.progress}%"></div></div>
       <div class="job-stats-row">${escapeHtml(statLine)}</div>
-      ${job.error ? `<div class="warn-text">${escapeHtml(job.error)}</div>` : ""}
+      ${job.error ? `<div class="warn-bubble">${escapeHtml(job.error)}</div>` : ""}
     `;
     list.appendChild(card);
   }
@@ -1176,10 +1379,15 @@ function renderJobs() {
 
 $("btn-refresh-jobs").addEventListener("click", () => loadJobs().catch((e) => toast(e.message, "error")));
 
-// ==================== Sliders & UI Bindings ====================
+// ==================== Sliders & Advanced Sync ====================
+
+function onAdvancedTweak() {
+  syncPresetHighlight(detectCurrentPreset());
+}
 
 $("rng-enh-blend").addEventListener("input", () => {
   $("val-enh-blend").textContent = `${$("rng-enh-blend").value}%`;
+  onAdvancedTweak();
 });
 $("rng-mask-feather").addEventListener("input", () => {
   $("val-mask-feather").textContent = `${$("rng-mask-feather").value}%`;
@@ -1199,7 +1407,11 @@ $("rng-workers").addEventListener("input", () => {
 $("rng-sim-thresh").addEventListener("input", () => {
   $("val-sim-thresh").textContent = Number($("rng-sim-thresh").value).toFixed(2);
 });
-$("sel-enhancer").addEventListener("change", updateEnhancerWarning);
+$("sel-enhancer").addEventListener("change", () => {
+  updateEnhancerWarning();
+  onAdvancedTweak();
+});
+$("sel-det-size").addEventListener("change", onAdvancedTweak);
 
 function updateEnginePill(engine) {
   if (!engine || !engine.loaded) return;

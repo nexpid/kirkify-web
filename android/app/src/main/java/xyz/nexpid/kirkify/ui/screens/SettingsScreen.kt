@@ -41,7 +41,6 @@ import xyz.nexpid.kirkify.data.DownloadStatus
 import xyz.nexpid.kirkify.data.ModelUiState
 import xyz.nexpid.kirkify.engine.AiBackend
 import xyz.nexpid.kirkify.ui.MainViewModel
-import xyz.nexpid.kirkify.ui.theme.KirkifySuccess
 import xyz.nexpid.kirkify.ui.theme.ThemeMode
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -248,7 +247,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(104.dp))
     }
 }
 
@@ -280,7 +279,7 @@ private fun ModelRowCard(
                     Text(
                         "${if (model.spec.required) "Povinný" else "Volitelný"} • ~${model.spec.approxSizeMb} MB",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (model.status == DownloadStatus.INSTALLED) KirkifySuccess
+                        color = if (model.status == DownloadStatus.INSTALLED) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

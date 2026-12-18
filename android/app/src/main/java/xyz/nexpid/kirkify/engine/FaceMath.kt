@@ -50,6 +50,19 @@ object FaceMath {
         floatArrayOf(313.08905f, 371.15118f),
     )
 
+    /** Safe Float/Double -> [0..255] byte conversion immune to NaN/Inf. */
+    fun toByteChannel(v: Float): Int = when {
+        v.isNaN() || v <= 0f -> 0
+        v >= 255f -> 255
+        else -> v.roundToInt()
+    }
+
+    fun toByteChannel(v: Double): Int = when {
+        v.isNaN() || v <= 0.0 -> 0
+        v >= 255.0 -> 255
+        else -> v.roundToInt()
+    }
+
     /**
      * Exact closed-form 2D similarity transform (Umeyama without reflection) mapping src -> dst.
      * Returns Android Matrix with [a, -b, tx; b, a, ty; 0, 0, 1].
@@ -249,9 +262,9 @@ object FaceMath {
 
                         val orig = roiPixels[idx]
                         val invA = 1f - alpha
-                        val nr = (sr * alpha + ((orig shr 16) and 0xFF) * invA).roundToInt().coerceIn(0, 255)
-                        val ng = (sg * alpha + ((orig shr 8) and 0xFF) * invA).roundToInt().coerceIn(0, 255)
-                        val nb = (sb * alpha + (orig and 0xFF) * invA).roundToInt().coerceIn(0, 255)
+                        val nr = toByteChannel(sr * alpha + ((orig shr 16) and 0xFF) * invA)
+                        val ng = toByteChannel(sg * alpha + ((orig shr 8) and 0xFF) * invA)
+                        val nb = toByteChannel(sb * alpha + (orig and 0xFF) * invA)
                         roiPixels[idx] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
                     }
                 }
@@ -327,9 +340,9 @@ object FaceMath {
             val mr = (r - srM) * rRatio + rrM
             val mg = (g - sgM) * gRatio + rgM
             val mb = (b - sbM) * bRatio + rbM
-            val nr = (r * inv + mr * strength).roundToInt().coerceIn(0, 255)
-            val ng = (g * inv + mg * strength).roundToInt().coerceIn(0, 255)
-            val nb = (b * inv + mb * strength).roundToInt().coerceIn(0, 255)
+            val nr = toByteChannel(r * inv + mr * strength)
+            val ng = toByteChannel(g * inv + mg * strength)
+            val nb = toByteChannel(b * inv + mb * strength)
             outPx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
         }
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -362,9 +375,9 @@ object FaceMath {
                 val cr = (c shr 16) and 0xFF
                 val cg = (c shr 8) and 0xFF
                 val cb = c and 0xFF
-                val nr = (cr + (cr - rAvg) * amount).roundToInt().coerceIn(0, 255)
-                val ng = (cg + (cg - gAvg) * amount).roundToInt().coerceIn(0, 255)
-                val nb = (cb + (cb - bAvg) * amount).roundToInt().coerceIn(0, 255)
+                val nr = toByteChannel(cr + (cr - rAvg) * amount)
+                val ng = toByteChannel(cg + (cg - gAvg) * amount)
+                val nb = toByteChannel(cb + (cb - bAvg) * amount)
                 out[y * w + x] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
             }
         }
@@ -388,9 +401,9 @@ object FaceMath {
         for (i in ePx.indices) {
             val ep = ePx[i]
             val bp = bPx[i]
-            val nr = (((ep shr 16) and 0xFF) * a + ((bp shr 16) and 0xFF) * inv).roundToInt().coerceIn(0, 255)
-            val ng = (((ep shr 8) and 0xFF) * a + ((bp shr 8) and 0xFF) * inv).roundToInt().coerceIn(0, 255)
-            val nb = ((ep and 0xFF) * a + (bp and 0xFF) * inv).roundToInt().coerceIn(0, 255)
+            val nr = toByteChannel(((ep shr 16) and 0xFF) * a + ((bp shr 16) and 0xFF) * inv)
+            val ng = toByteChannel(((ep shr 8) and 0xFF) * a + ((bp shr 8) and 0xFF) * inv)
+            val nb = toByteChannel((ep and 0xFF) * a + (bp and 0xFF) * inv)
             ePx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
         }
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)

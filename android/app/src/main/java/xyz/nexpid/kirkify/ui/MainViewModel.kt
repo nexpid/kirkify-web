@@ -334,6 +334,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (t: Throwable) {
+                android.util.Log.e("KirkifyORT", "detectTargetFaces failed", t)
                 _studio.update { it.copy(isDetecting = false, error = t.message ?: "Detekce selhala.") }
             }
         }
@@ -387,6 +388,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (t: Throwable) {
+                android.util.Log.e("KirkifyORT", "runPreviewSwap failed", t)
                 _studio.update { it.copy(isGeneratingPreview = false, error = t.message ?: "Preview selhal.") }
             }
         }

@@ -83,14 +83,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import xyz.nexpid.kirkify.data.MediaRepository
 import xyz.nexpid.kirkify.data.ModelSpec
+import xyz.nexpid.kirkify.data.ThumbnailCache
 import xyz.nexpid.kirkify.data.SourceFaceItem
 import xyz.nexpid.kirkify.data.SourceMode
 import xyz.nexpid.kirkify.engine.QualityPreset
 import xyz.nexpid.kirkify.service.VideoJobStatus
 import xyz.nexpid.kirkify.ui.MainViewModel
 import xyz.nexpid.kirkify.ui.components.FaceOverlayImage
-import xyz.nexpid.kirkify.ui.theme.KirkifySuccess
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -100,6 +101,7 @@ fun StudioScreen(
     onNavigateToModels: () -> Unit,
     onNavigateToFaces: () -> Unit,
 ) {
+    val ctx = LocalContext.current
     val st by viewModel.studio.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val modelStates by viewModel.modelStates.collectAsState()
@@ -150,7 +152,7 @@ fun StudioScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Chybí AI modely", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Stáhni mobilní modely (~280 MB) v HW & Modely.",
+                            "Stáhni mobilní modely (~545 MB) v záložce Modely.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                         )
@@ -329,18 +331,20 @@ fun StudioScreen(
                         }
                     }
 
-                    // Main Canvas
-                    Box(contentAlignment = Alignment.Center) {
+                    // Main Canvas (bounded cleanly inside maxHeight so it never overlaps toolbar or face chips)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         if (st.showingPreview && st.previewBitmap != null) {
-                            val bmp = st.previewBitmap!!
-                            val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.45f, 2.2f)
                             Image(
-                                bitmap = bmp.asImageBitmap(),
+                                bitmap = st.previewBitmap!!.asImageBitmap(),
                                 contentDescription = "Preview",
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 380.dp)
-                                    .aspectRatio(ratio)
+                                    .heightIn(max = 360.dp)
                                     .clip(RoundedCornerShape(22.dp)),
                                 contentScale = ContentScale.Fit,
                             )
@@ -350,6 +354,7 @@ fun StudioScreen(
                                 faces = st.detectedFaces,
                                 isFaceActive = { idx -> st.swapAllFaces || idx in st.selectedTargetFaces },
                                 onFaceClick = { viewModel.toggleTargetFace(it) },
+                                maxHeight = 360.dp,
                             )
                         }
 
@@ -401,9 +406,9 @@ fun StudioScreen(
                                 Surface(
                                     onClick = { viewModel.toggleTargetFace(face.index) },
                                     shape = CircleShape,
-                                    color = if (active) KirkifySuccess.copy(alpha = 0.18f)
+                                    color = if (active) MaterialTheme.colorScheme.primaryContainer
                                     else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = if (active) BorderStroke(1.5.dp, KirkifySuccess) else null,
+                                    border = if (active) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
@@ -683,7 +688,7 @@ fun StudioScreen(
             Card(
                 shape = RoundedCornerShape(28.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.5.dp, KirkifySuccess.copy(alpha = 0.55f)),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
             ) {
                 Column(
                     Modifier
@@ -692,20 +697,18 @@ fun StudioScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text("Výsledek (uloženo do Galerie)", style = MaterialTheme.typography.titleMedium)
-                    val ratio = (outBmp.width.toFloat() / outBmp.height.coerceAtLeast(1)).coerceIn(0.45f, 2.2f)
                     Image(
                         bitmap = outBmp.asImageBitmap(),
                         contentDescription = "Hotový obrázek",
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 380.dp)
-                            .aspectRatio(ratio)
+                            .heightIn(max = 360.dp)
                             .clip(RoundedCornerShape(20.dp)),
                         contentScale = ContentScale.Fit,
                     )
                     st.outputImageFile?.let { file ->
                         Button(
-                            onClick = { viewModel.shareOutput(file, "image/png") },
+                            onClick = { xyz.nexpid.kirkify.data.MediaRepository.shareFile(ctx, file, "image/png") },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp),
@@ -798,7 +801,7 @@ fun StudioScreen(
 
                     if (videoJob.status == VideoJobStatus.COMPLETED && videoJob.outputFile != null) {
                         Button(
-                            onClick = { viewModel.shareOutput(videoJob.outputFile!!, "video/mp4") },
+                            onClick = { xyz.nexpid.kirkify.data.MediaRepository.shareFile(ctx, videoJob.outputFile!!, "video/mp4") },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp),
@@ -812,7 +815,7 @@ fun StudioScreen(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(104.dp))
     }
 }
 
@@ -823,15 +826,18 @@ private fun QuickSourceTile(
     onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val thumb by produceState<Bitmap?>(initialValue = null, key1 = item.id) {
+    val cacheKey = "quick_${item.id}"
+    val cached = remember(cacheKey) { ThumbnailCache.get(cacheKey) }
+    val thumb by produceState<Bitmap?>(initialValue = cached, key1 = cacheKey) {
+        if (value != null) return@produceState
         value = withContext(Dispatchers.IO) {
             runCatching {
                 when {
                     item.assetPath != null -> ctx.assets.open(item.assetPath).use { BitmapFactory.decodeStream(it) }
                     item.filePath != null -> BitmapFactory.decodeFile(item.filePath)
                     else -> null
-                }?.let { Bitmap.createScaledBitmap(it, 160, 160, true) }
-            }.getOrNull()
+                }?.let { MediaRepository.scaleDownIfNeeded(it, 180) }
+            }.getOrNull()?.also { ThumbnailCache.put(cacheKey, it) }
         }
     }
 
@@ -842,7 +848,7 @@ private fun QuickSourceTile(
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(
                 width = if (active) 2.5.dp else 0.dp,
-                color = if (active) KirkifySuccess else Color.Transparent,
+                color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                 shape = RoundedCornerShape(20.dp),
             )
             .clickable(onClick = onClick),

@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,10 +57,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import xyz.nexpid.kirkify.data.MediaRepository
 import xyz.nexpid.kirkify.data.SourceFaceItem
+import xyz.nexpid.kirkify.data.ThumbnailCache
 import xyz.nexpid.kirkify.ui.MainViewModel
 import xyz.nexpid.kirkify.ui.components.FaceOverlayImage
-import xyz.nexpid.kirkify.ui.theme.KirkifySuccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -80,7 +82,7 @@ fun FacesScreen(viewModel: MainViewModel) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 152.dp),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -218,15 +220,18 @@ private fun SourceLibraryCard(
     onDelete: (() -> Unit)?,
 ) {
     val ctx = LocalContext.current
-    val bmp by produceState<Bitmap?>(initialValue = null, key1 = item.id) {
+    val cacheKey = "lib_${item.id}"
+    val cached = remember(cacheKey) { ThumbnailCache.get(cacheKey) }
+    val bmp by produceState<Bitmap?>(initialValue = cached, key1 = cacheKey) {
+        if (value != null) return@produceState
         value = withContext(Dispatchers.IO) {
             runCatching {
                 when {
                     item.assetPath != null -> ctx.assets.open(item.assetPath).use { BitmapFactory.decodeStream(it) }
                     item.filePath != null -> BitmapFactory.decodeFile(item.filePath)
                     else -> null
-                }?.let { Bitmap.createScaledBitmap(it, 300, 300, true) }
-            }.getOrNull()
+                }?.let { MediaRepository.scaleDownIfNeeded(it, 360) }
+            }.getOrNull()?.also { ThumbnailCache.put(cacheKey, it) }
         }
     }
 
@@ -234,7 +239,7 @@ private fun SourceLibraryCard(
         onClick = onClick,
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = if (selectedCount > 0) BorderStroke(2.dp, KirkifySuccess) else null,
+        border = if (selectedCount > 0) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
     ) {
         Column {
             Box(
@@ -254,7 +259,7 @@ private fun SourceLibraryCard(
                 if (item.isHd) {
                     Surface(
                         shape = CircleShape,
-                        color = KirkifySuccess.copy(alpha = 0.92f),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp),
@@ -263,7 +268,7 @@ private fun SourceLibraryCard(
                             "HD",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFF042116),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
@@ -287,7 +292,7 @@ private fun SourceLibraryCard(
                         Text(
                             "Vybráno ($selectedCount)",
                             style = MaterialTheme.typography.bodySmall,
-                            color = KirkifySuccess,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }

@@ -157,13 +157,13 @@ class OnnxFaceEngine(
             detSession = createSessionSafe(f, backend, dynamicShapes = true).first
         }
         if (recSession == null) {
-            val f = modelManager.getModelFile(ModelSpec.REC_W600K_MBF)
-            require(f.exists()) { "Chybí rozpoznávací model w600k_mbf.onnx. Stáhni modely v záložce HW & Modely." }
+            val f = modelManager.getModelFile(ModelSpec.REC_W600K_R50)
+            require(f.exists()) { "Chybí rozpoznávací model w600k_r50.onnx. Stáhni modely v záložce Modely." }
             recSession = createSessionSafe(f, backend, dynamicShapes = false).first
         }
         if (swapSession == null) {
-            val f = modelManager.getModelFile(ModelSpec.INSWAPPER_128_FP16)
-            require(f.exists()) { "Chybí swapper model inswapper_128_fp16.onnx. Stáhni modely v záložce HW & Modely." }
+            val f = modelManager.getModelFile(ModelSpec.INSWAPPER_128)
+            require(f.exists()) { "Chybí swapper model inswapper_128.onnx. Stáhni modely v záložce Modely." }
             val (s, label) = createSessionSafe(f, backend, dynamicShapes = false)
             swapSession = s
             activeBackendReport = label
@@ -182,7 +182,8 @@ class OnnxFaceEngine(
         if (enhSession != null) return enhSession
         val f = modelManager.getModelFile(ModelSpec.GFPGAN_1_4_FP16)
         if (!f.exists()) return null
-        val (s, _) = createSessionSafe(f, backend)
+        val enhBackend = if (backend == AiBackend.AUTO) AiBackend.CPU else backend
+        val (s, _) = createSessionSafe(f, enhBackend, dynamicShapes = false)
         enhSession = s
         return s
     }
@@ -372,6 +373,8 @@ class OnnxFaceEngine(
             session.run(mapOf(inputName to tensor)).use { results ->
                 val outputs = results.map { readOutputAsFloats(it.value as OnnxTensor) }
                 if (outputs.size < fmc * 3) return emptyList()
+                val scoreNans = outputs[0].count { it.isNaN() }
+                if (scoreNans > 0) Log.w(TAG, "det_500m output has $scoreNans NaNs!")
 
                 for (sIdx in 0 until fmc) {
                     val stride = strides[sIdx]
@@ -464,6 +467,8 @@ class OnnxFaceEngine(
         createTypedTensor(session, inputName, data, longArrayOf(1, 3, 112, 112)).use { t ->
             session.run(mapOf(inputName to t)).use { res ->
                 val raw = readOutputAsFloats(res[0] as OnnxTensor)
+                val nanInf = raw.count { !it.isFinite() }
+                if (nanInf > 0) Log.w(TAG, "w600k_mbf output has $nanInf non-finite values!")
                 return FaceMath.l2Normalize(raw)
             }
         }
@@ -500,16 +505,27 @@ class OnnxFaceEngine(
         val inputNames = session.inputNames.toList()
         val targetName = inputNames.firstOrNull { it.contains("target", ignoreCase = true) } ?: inputNames[0]
         val sourceName = inputNames.firstOrNull { it.contains("source", ignoreCase = true) } ?: inputNames[1]
+        val tType = (session.inputInfo[targetName]?.info as? TensorInfo)?.type
+        val sType = (session.inputInfo[sourceName]?.info as? TensorInfo)?.type
+        val latentNans = latent512.count { !it.isFinite() }
+        val blobNans = blob.count { !it.isFinite() }
+        Log.i(TAG, "inswapper inputs: latentNans=$latentNans blobNans=$blobNans latentMin=${latent512.filter { it.isFinite() }.minOrNull()} latentMax=${latent512.filter { it.isFinite() }.maxOrNull()}")
 
         createTypedTensor(session, targetName, blob, longArrayOf(1, 3, 128, 128)).use { tTarget ->
             createTypedTensor(session, sourceName, latent512, longArrayOf(1, 512)).use { tSource ->
                 session.run(mapOf(targetName to tTarget, sourceName to tSource)).use { res ->
-                    val out = readOutputAsFloats(res[0] as OnnxTensor)
+                    val outTensor = res[0] as OnnxTensor
+                    val out = readOutputAsFloats(outTensor)
+                    val nanCount = out.count { it.isNaN() || it.isInfinite() }
+                    Log.i(
+                        TAG,
+                        "inswapper tType=$tType sType=$sType outType=${outTensor.info.type} size=${out.size} nanInf=$nanCount min=${out.filter { it.isFinite() }.minOrNull()} max=${out.filter { it.isFinite() }.maxOrNull()}",
+                    )
                     val outPx = IntArray(hw)
                     for (i in 0 until hw) {
-                        val r = (out[i] * 255f).roundToInt().coerceIn(0, 255)
-                        val g = (out[hw + i] * 255f).roundToInt().coerceIn(0, 255)
-                        val b = (out[2 * hw + i] * 255f).roundToInt().coerceIn(0, 255)
+                        val r = FaceMath.toByteChannel(out[i] * 255f)
+                        val g = FaceMath.toByteChannel(out[hw + i] * 255f)
+                        val b = FaceMath.toByteChannel(out[2 * hw + i] * 255f)
                         outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                     }
                     val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -538,9 +554,9 @@ class OnnxFaceEngine(
                 val out = readOutputAsFloats(res[0] as OnnxTensor)
                 val outPx = IntArray(hw)
                 for (i in 0 until hw) {
-                    val r = ((out[i].coerceIn(-1f, 1f) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
-                    val g = ((out[hw + i].coerceIn(-1f, 1f) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
-                    val b = ((out[2 * hw + i].coerceIn(-1f, 1f) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
+                    val r = FaceMath.toByteChannel((out[i].coerceIn(-1f, 1f) + 1f) * 127.5f)
+                    val g = FaceMath.toByteChannel((out[hw + i].coerceIn(-1f, 1f) + 1f) * 127.5f)
+                    val b = FaceMath.toByteChannel((out[2 * hw + i].coerceIn(-1f, 1f) + 1f) * 127.5f)
                     outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                 }
                 val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

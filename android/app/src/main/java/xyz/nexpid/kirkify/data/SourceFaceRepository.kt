@@ -1,0 +1,213 @@
+package xyz.nexpid.kirkify.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import xyz.nexpid.kirkify.engine.AiBackend
+import xyz.nexpid.kirkify.engine.DetectedFace
+import xyz.nexpid.kirkify.engine.FaceMath
+import xyz.nexpid.kirkify.engine.OnnxFaceEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import kotlin.random.Random
+
+enum class SourceMode(val label: String) {
+    HD_KIRK("HD Kirk"),
+    RANDOM_KIRK("Náhodný"),
+    SELECTED("Vybrané"),
+}
+
+data class SourceFaceItem(
+    val id: String,
+    val name: String,
+    val isBuiltin: Boolean,
+    val isHd: Boolean,
+    val assetPath: String? = null,
+    val filePath: String? = null,
+)
+
+data class SelectedSourceRef(
+    val sourceId: String,
+    val faceIndex: Int = 0,
+)
+
+class SourceFaceRepository(
+    private val context: Context,
+    private val engine: OnnxFaceEngine,
+) {
+    private val facesDir = File(context.filesDir, "faces").apply { mkdirs() }
+    private val metaFile = File(facesDir, "library.json")
+    private val hdKirkIds = setOf("kirk_0", "kirk_3", "kirk_5", "kirk_7")
+    private val embeddingCache = mutableMapOf<String, List<DetectedFace>>()
+
+    fun listAll(): Pair<List<SourceFaceItem>, List<SourceFaceItem>> {
+        val customs = loadCustomItems()
+        val builtins = (context.assets.list("kirks") ?: emptyArray())
+            .filter { it.endsWith(".jpg", true) || it.endsWith(".png", true) }
+            .sorted()
+            .map { fileName ->
+                val id = fileName.substringBeforeLast(".")
+                SourceFaceItem(
+                    id = id,
+                    name = id.replace("_", " ").replaceFirstChar { it.uppercase() },
+                    isBuiltin = true,
+                    isHd = id in hdKirkIds,
+                    assetPath = "kirks/$fileName",
+                )
+            }
+        return customs to builtins
+    }
+
+    private fun loadCustomItems(): List<SourceFaceItem> {
+        if (!metaFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(metaFile.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val path = obj.getString("filePath")
+                    if (File(path).exists()) {
+                        add(
+                            SourceFaceItem(
+                                id = obj.getString("id"),
+                                name = obj.getString("name"),
+                                isBuiltin = false,
+                                isHd = true,
+                                filePath = path,
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveCustomItems(items: List<SourceFaceItem>) {
+        val arr = JSONArray()
+        items.forEach {
+            arr.put(
+                JSONObject().apply {
+                    put("id", it.id)
+                    put("name", it.name)
+                    put("filePath", it.filePath)
+                }
+            )
+        }
+        metaFile.writeText(arr.toString())
+    }
+
+    suspend fun addCustomFromUri(uri: Uri, name: String? = null): SourceFaceItem = withContext(Dispatchers.IO) {
+        val id = "custom_${UUID.randomUUID().toString().take(8)}"
+        val bmp = MediaRepository.decodeBitmapFromUri(context, uri, maxDim = 1280)
+            ?: error("Nepodařilo se načíst vybraný obrázek.")
+        val dest = File(facesDir, "$id.jpg")
+        dest.outputStream().use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        }
+        val item = SourceFaceItem(
+            id = id,
+            name = name?.takeIf { it.isNotBlank() } ?: "Vlastní ${loadCustomItems().size + 1}",
+            isBuiltin = false,
+            isHd = true,
+            filePath = dest.absolutePath,
+        )
+        val updated = listOf(item) + loadCustomItems()
+        saveCustomItems(updated)
+        item
+    }
+
+    fun deleteCustom(id: String) {
+        val items = loadCustomItems()
+        val target = items.firstOrNull { it.id == id } ?: return
+        target.filePath?.let { File(it).delete() }
+        embeddingCache.remove(id)
+        saveCustomItems(items.filterNot { it.id == id })
+    }
+
+    suspend fun loadBitmap(item: SourceFaceItem, maxDim: Int = 1024): Bitmap = withContext(Dispatchers.IO) {
+        val raw = when {
+            item.assetPath != null -> context.assets.open(item.assetPath).use { BitmapFactory.decodeStream(it) }
+            item.filePath != null -> BitmapFactory.decodeFile(item.filePath)
+            else -> null
+        } ?: error("Nelze načíst zdrojový obrázek ${item.name}.")
+        MediaRepository.scaleDownIfNeeded(raw, maxDim)
+    }
+
+    suspend fun detectFacesInSource(
+        item: SourceFaceItem,
+        backend: AiBackend = AiBackend.AUTO,
+    ): Pair<Bitmap, List<DetectedFace>> {
+        val bmp = loadBitmap(item, maxDim = 1024)
+        val faces = engine.detectFaces(bmp, detSize = 640, detThresh = 0.45f, backend = backend)
+        embeddingCache[item.id] = faces
+        return bmp to faces
+    }
+
+    suspend fun resolveSourceEmbedding(
+        mode: SourceMode,
+        selections: List<SelectedSourceRef>,
+        backend: AiBackend = AiBackend.AUTO,
+    ): Pair<FloatArray, String> {
+        val (customs, builtins) = listAll()
+        val allById = (customs + builtins).associateBy { it.id }
+
+        return when (mode) {
+            SourceMode.RANDOM_KIRK -> {
+                val shuffled = builtins.shuffled(Random(System.currentTimeMillis()))
+                for (item in shuffled) {
+                    val faces = getOrDetectFaces(item, backend)
+                    val emb = faces.firstOrNull()?.embedding
+                    if (emb != null) return emb to "Náhodný (${item.name})"
+                }
+                error("V žádném výchozím Kirk obrázku nebyl nalezen obličej.")
+            }
+            SourceMode.HD_KIRK -> {
+                val hd = builtins.filter { it.isHd }.ifEmpty { builtins }
+                val collected = hd.mapNotNull { item ->
+                    getOrDetectFaces(item, backend).firstOrNull()?.embedding
+                }
+                if (collected.isEmpty()) error("V žádném HD Kirk obrázku nebyl nalezen obličej.")
+                FaceMath.averageEmbeddings(collected) to "HD Kirk (${collected.size} fotek)"
+            }
+            SourceMode.SELECTED -> {
+                if (selections.isEmpty()) {
+                    return resolveSourceEmbedding(SourceMode.HD_KIRK, emptyList(), backend)
+                }
+                val collected = mutableListOf<FloatArray>()
+                val labels = mutableListOf<String>()
+                for (ref in selections) {
+                    val item = allById[ref.sourceId] ?: continue
+                    val faces = getOrDetectFaces(item, backend)
+                    if (faces.isEmpty()) continue
+                    val f = faces[ref.faceIndex.coerceIn(0, faces.lastIndex)]
+                    f.embedding?.let {
+                        collected.add(it)
+                        labels.add("${item.name}#${f.index}")
+                    }
+                }
+                if (collected.isEmpty()) error("Ve vybraných fotkách nebyl detekován žádný obličej.")
+                val label = if (collected.size == 1) labels.first() else "Průměr (${collected.size})"
+                FaceMath.averageEmbeddings(collected) to label
+            }
+        }
+    }
+
+    private suspend fun getOrDetectFaces(item: SourceFaceItem, backend: AiBackend): List<DetectedFace> {
+        embeddingCache[item.id]?.let { return it }
+        val bmp = loadBitmap(item, maxDim = 960)
+        val faces = engine.detectFaces(
+            bmp,
+            detSize = 640,
+            detThresh = 0.45f,
+            backend = backend,
+            includeThumbnails = false,
+        )
+        embeddingCache[item.id] = faces
+        return faces
+    }
+}

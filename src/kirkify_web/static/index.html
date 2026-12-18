@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kirkify Web — HD Face Swap Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">K</div>
+        <div>
+          <div class="brand-title">Kirkify Web</div>
+          <div class="brand-sub">HD Face Swap Studio</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="studio">Studio</button>
+        <button class="nav-tab" data-tab="faces">Knihovna obličejů</button>
+        <button class="nav-tab" data-tab="jobs">
+          Fronta úloh
+          <span id="nav-jobs-badge" class="pill-count hidden">0</span>
+        </button>
+        <button class="nav-tab" data-tab="settings">
+          Hardware &amp; Modely
+          <span id="nav-models-warn" class="pill-dot hidden" title="Chybí povinné modely"></span>
+        </button>
+      </nav>
+
+      <div class="status-pills">
+        <span id="pill-ai" class="status-pill" title="Aktivní ONNX Runtime AI provider">AI: —</span>
+        <span id="pill-ffmpeg" class="status-pill" title="Aktivní FFmpeg HW akcelerace">FFmpeg: —</span>
+        <span id="pill-ws" class="status-pill muted" title="WebSocket spojení">WS</span>
+        <a href="/docs" target="_blank" class="icon-btn" title="OpenAPI / Swagger dokumentace">API</a>
+        <button id="btn-auth-modal" class="icon-btn hidden" title="Nastavit API klíč">Klíč</button>
+      </div>
+    </header>
+
+    <!-- Missing models alert banner -->
+    <div id="models-banner" class="alert-banner hidden">
+      <div>
+        <strong>Chybí povinné AI modely</strong> (`buffalo_l` a `inswapper_128`). Stáhni je jedním klikem v sekci <em>Hardware &amp; Modely</em>.
+      </div>
+      <button id="btn-goto-models" class="btn btn-sm btn-primary">Otevřít Správce modelů</button>
+    </div>
+
+    <main class="main-content">
+      <!-- ==================== TAB 1: STUDIO ==================== -->
+      <section id="tab-studio" class="tab-panel active">
+        <div class="studio-grid">
+          <!-- Left: Target Media & Interactive Face Preview -->
+          <div class="studio-stage">
+            <div class="card stage-card">
+              <div class="card-header">
+                <div>
+                  <h2>Cílový obrázek nebo video</h2>
+                  <p id="media-meta-text" class="muted-text">Nahraj fotku (JPG/PNG/WebP) nebo video (MP4/MOV/MKV/WebM)</p>
+                </div>
+                <div class="header-actions">
+                  <button id="btn-clear-media" class="btn btn-sm btn-ghost hidden">Zavřít soubor</button>
+                  <label class="btn btn-sm btn-secondary file-label">
+                    Nahrát soubor
+                    <input id="input-target-media" type="file" accept="image/*,video/*" hidden />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Empty Dropzone -->
+              <div id="media-dropzone" class="dropzone">
+                <div class="dropzone-icon">⬆</div>
+                <div class="dropzone-title">Přetáhni sem obrázek nebo video</div>
+                <div class="dropzone-sub">Soubory jsou dočasné (jen pro aktivní session) a automaticky se promazávají</div>
+              </div>
+
+              <!-- Media Preview Container -->
+              <div id="media-workspace" class="media-workspace hidden">
+                <!-- Mode Switcher (Detection vs 1-Frame HD Compare) -->
+                <div class="stage-toolbar">
+                  <div class="segmented">
+                    <button id="view-detect-btn" class="seg-btn active">Detekce obličejů</button>
+                    <button id="view-compare-btn" class="seg-btn" disabled>1-Frame Preview (Před / Po)</button>
+                  </div>
+                  <div class="toolbar-right">
+                    <button id="btn-run-detect" class="btn btn-sm btn-secondary">Detekovat obličeje</button>
+                    <button id="btn-run-preview" class="btn btn-sm btn-accent">1-Frame HD Preview</button>
+                  </div>
+                </div>
+
+                <!-- Video Scrubber Bar (only for videos) -->
+                <div id="video-scrubber-bar" class="video-scrubber hidden">
+                  <div class="video-player-wrap">
+                    <video id="target-video-el" controls preload="metadata" playsinline></video>
+                  </div>
+                  <div class="scrubber-controls">
+                    <label class="scrubber-label">
+                      Čas snímku pro preview: <strong id="scrub-time-label">0.00 s</strong>
+                    </label>
+                    <input id="video-scrub-slider" type="range" min="0" max="10" step="0.05" value="0" />
+                    <button id="btn-sync-video-time" class="btn btn-xs btn-ghost" title="Použít aktuální pozici přehrávače">Vzít z přehrávače</button>
+                    <button id="btn-detect-at-time" class="btn btn-xs btn-secondary">Načíst snímek &amp; detekovat</button>
+                  </div>
+                </div>
+
+                <!-- Detection Canvas View -->
+                <div id="detect-view-wrap" class="canvas-stage">
+                  <div class="canvas-inner">
+                    <img id="preview-base-img" alt="Preview" />
+                    <canvas id="detect-overlay-canvas"></canvas>
+                  </div>
+                  <div id="detect-loading" class="stage-loader hidden">
+                    <div class="spinner"></div>
+                    <span>Detekuji obličeje…</span>
+                  </div>
+                </div>
+
+                <!-- Before / After Compare View -->
+                <div id="compare-view-wrap" class="compare-stage hidden">
+                  <div class="compare-box" id="compare-box">
+                    <img id="compare-after-img" alt="Po Kirkify" />
+                    <div id="compare-before-clip" class="compare-before-clip">
+                      <img id="compare-before-img" alt="Před" />
+                    </div>
+                    <div id="compare-divider" class="compare-divider"></div>
+                    <span class="compare-tag tag-left">Původní</span>
+                    <span class="compare-tag tag-right">Kirkify HD</span>
+                  </div>
+                  <div class="compare-controls">
+                    <span>Porovnání</span>
+                    <input id="compare-slider" type="range" min="0" max="100" value="50" />
+                    <span id="compare-meta" class="muted-text"></span>
+                  </div>
+                </div>
+
+                <!-- Detected Target Faces Chips -->
+                <div class="detected-faces-panel">
+                  <div class="detected-header">
+                    <div>
+                      <strong>Detekované obličeje (<span id="detected-count">0</span>)</strong>
+                      <span class="muted-text"> — kliknutím na rámeček nebo miniaturu vybereš koho vyměnit</span>
+                    </div>
+                    <label class="toggle-inline">
+                      <input id="chk-swap-all" type="checkbox" checked />
+                      <span>Vyměnit všechny obličeje</span>
+                    </label>
+                  </div>
+                  <div id="detected-faces-list" class="face-chips"></div>
+
+                  <div id="video-tracking-row" class="inline-field hidden">
+                    <label>
+                      Prahová podobnost pro sledování vybrané osoby ve videu:
+                      <strong id="val-sim-thresh">0.36</strong>
+                    </label>
+                    <input id="rng-sim-thresh" type="range" min="0.15" max="0.75" step="0.02" value="0.36" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Active / Latest Job Card right in Studio -->
+            <div id="studio-active-job" class="card hidden">
+              <div class="card-header">
+                <div>
+                  <h3 id="studio-job-title">Zpracování…</h3>
+                  <p id="studio-job-sub" class="muted-text"></p>
+                </div>
+                <div class="header-actions" id="studio-job-actions"></div>
+              </div>
+              <div class="progress-track">
+                <div id="studio-job-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="studio-job-stats" class="job-stats-row"></div>
+              <div id="studio-job-preview" class="job-live-preview hidden">
+                <img id="studio-job-preview-img" alt="Živý náhled renderu" />
+              </div>
+              <div id="studio-job-result" class="job-result-media hidden"></div>
+            </div>
+          </div>
+
+          <!-- Right: Controls Sidebar -->
+          <aside class="studio-controls">
+            <!-- Source Face Selection Card -->
+            <div class="card">
+              <div class="card-header compact">
+                <h3>1. Zdrojový obličej</h3>
+                <button id="btn-open-faces-tab" class="btn btn-xs btn-ghost">Spravovat →</button>
+              </div>
+
+              <div class="radio-pills" id="source-mode-group">
+                <label class="radio-pill">
+                  <input type="radio" name="source-mode" value="kirk_hd_avg" checked />
+                  <span>HD Kirk (Průměr)</span>
+                </label>
+                <label class="radio-pill">
+                  <input type="radio" name="source-mode" value="kirk_random" />
+                  <span>Náhodný Kirk</span>
+                </label>
+                <label class="radio-pill">
+                  <input type="radio" name="source-mode" value="selected" />
+                  <span>Vybrané (<span id="selected-sources-count">0</span>)</span>
+                </label>
+              </div>
+
+              <div id="quick-source-picker" class="quick-source-grid"></div>
+              <p class="hint-text">Tip: Můžeš naklikat více zdrojových fotek — jejich embedding se zprůměruje do ostřejšího HD výsledku.</p>
+            </div>
+
+            <!-- HD Quality & Blending Card -->
+            <div class="card">
+              <div class="card-header compact">
+                <h3>2. HD Kvalita &amp; Detekce</h3>
+              </div>
+
+              <div class="form-group">
+                <label for="sel-enhancer">HD Face Enhancer (512×512 ONNX)</label>
+                <select id="sel-enhancer">
+                  <option value="gfpgan_1.4">GFPGAN 1.4 (Doporučeno)</option>
+                  <option value="gpen_bfr_512">GPEN-BFR 512 (Přirozená pleť)</option>
+                  <option value="none">Vypnuto (Nejrychlejší, jen 128px)</option>
+                </select>
+                <div id="enhancer-missing-hint" class="warn-text hidden">
+                  Vybraný enhancer není stažený — při renderu se přeskočí, nebo ho stáhni v sekci Modely.
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label>Síla HD vylepšení (Blend): <strong id="val-enh-blend">80%</strong></label>
+                <input id="rng-enh-blend" type="range" min="0" max="100" value="80" />
+              </div>
+
+              <div class="form-group">
+                <label>Zjemnění okrajů masky: <strong id="val-mask-feather">15%</strong></label>
+                <input id="rng-mask-feather" type="range" min="0" max="40" value="15" />
+              </div>
+
+              <label class="toggle-row">
+                <input id="chk-color-match" type="checkbox" checked />
+                <span>Barevné sladění pleti (Lab Color Match)</span>
+              </label>
+
+              <div class="two-col">
+                <div class="form-group">
+                  <label for="sel-det-size">Detekční rozlišení</label>
+                  <select id="sel-det-size">
+                    <option value="320">320 px (Fast)</option>
+                    <option value="640" selected>640 px (Standard)</option>
+                    <option value="1024">1024 px (Detail)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>Práh detekce: <strong id="val-det-thresh">0.50</strong></label>
+                  <input id="rng-det-thresh" type="range" min="0.15" max="0.90" step="0.05" value="0.50" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Output & Video Performance Card -->
+            <div class="card">
+              <div class="card-header compact">
+                <h3>3. Výstup &amp; Výkon</h3>
+              </div>
+
+              <!-- Image output options -->
+              <div id="opts-image-only" class="form-group">
+                <label for="sel-img-fmt">Výstupní formát obrázku</label>
+                <select id="sel-img-fmt">
+                  <option value="png">PNG (Bezztrátový)</option>
+                  <option value="jpg">JPEG (95% kvalita)</option>
+                  <option value="webp">WebP (Menší soubor)</option>
+                </select>
+              </div>
+
+              <!-- Video output options -->
+              <div id="opts-video-only" class="hidden">
+                <div class="two-col">
+                  <div class="form-group">
+                    <label for="sel-vid-fmt">Výstupní formát</label>
+                    <select id="sel-vid-fmt">
+                      <option value="mp4">MP4 Video</option>
+                      <option value="gif">GIF Animace</option>
+                      <option value="webp">Animovaný WebP</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="sel-vid-codec">Kodek (MP4)</label>
+                    <select id="sel-vid-codec">
+                      <option value="h264">H.264 (AVC)</option>
+                      <option value="h265">H.265 (HEVC)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="two-col">
+                  <div class="form-group">
+                    <label>Kvalita CRF/QP: <strong id="val-crf">20</strong></label>
+                    <input id="rng-crf" type="range" min="12" max="34" value="20" />
+                  </div>
+                  <div class="form-group">
+                    <label>Frame step: <strong id="val-frame-step">1</strong></label>
+                    <input id="rng-frame-step" type="range" min="1" max="10" value="1" />
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label>Paralelní vlákna (Workers): <strong id="val-workers">4</strong></label>
+                  <input id="rng-workers" type="range" min="1" max="16" value="4" />
+                </div>
+              </div>
+
+              <button id="btn-start-kirkify" class="btn btn-primary btn-block btn-lg" disabled>
+                Spustit Kirkify
+              </button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: SOURCE FACES LIBRARY ==================== -->
+      <section id="tab-faces" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Knihovna zdrojových obličejů</h2>
+              <p class="muted-text">Vlastní fotky se ukládají do <code>data/faces/</code> a zůstávají i po restartu. Kliknutím na libovolnou fotku zobrazíš detekované obličeje a vybereš je pro swap.</p>
+            </div>
+            <div class="header-actions">
+              <input id="input-source-name" type="text" class="text-input" placeholder="Volitelný název…" />
+              <label class="btn btn-primary file-label">
+                + Přidat vlastní fotku
+                <input id="input-source-file" type="file" accept="image/*" multiple hidden />
+              </label>
+            </div>
+          </div>
+
+          <div class="faces-section">
+            <h3>Vlastní nahrané obličeje</h3>
+            <div id="custom-faces-grid" class="source-library-grid"></div>
+          </div>
+
+          <div class="faces-section">
+            <h3>Výchozí Kirks (z intel-kirkify.py)</h3>
+            <div id="builtin-faces-grid" class="source-library-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: JOBS QUEUE ==================== -->
+      <section id="tab-jobs" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Fronta úloh (Aktuální session)</h2>
+              <p class="muted-text">Úlohy běží postupně (1 aktivní render na GPU). Výstupy jsou dočasné a po restartu nebo vypršení TTL se automaticky mažou.</p>
+            </div>
+            <button id="btn-refresh-jobs" class="btn btn-sm btn-secondary">Obnovit</button>
+          </div>
+          <div id="jobs-list" class="jobs-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: HARDWARE & MODELS ==================== -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="settings-grid">
+          <!-- Model Manager -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Správce AI modelů</h2>
+                <p class="muted-text">Modely se ukládají do <code>data/models/</code>. Povinné jsou <strong>buffalo_l</strong> a <strong>inswapper_128</strong>.</p>
+              </div>
+              <button id="btn-download-recommended" class="btn btn-sm btn-primary">Stáhnout doporučené</button>
+            </div>
+            <div id="models-list" class="models-list"></div>
+          </div>
+
+          <!-- Hardware Acceleration Settings -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Hardware akcelerace</h2>
+                <p class="muted-text">Nastavení se ukládá do <code>data/config.json</code>. Funguje na NVIDIA, Intel i AMD (Windows &amp; Linux).</p>
+              </div>
+              <button id="btn-refresh-hw" class="btn btn-sm btn-secondary">Znovu otestovat HW</button>
+            </div>
+
+            <div class="form-group">
+              <label for="cfg-ai-provider">AI Inference akcelerace (ONNX Runtime)</label>
+              <select id="cfg-ai-provider">
+                <option value="auto">Auto (nejlepší dostupná GPU)</option>
+                <option value="cuda">NVIDIA CUDA (onnxruntime-gpu)</option>
+                <option value="openvino_gpu">Intel iGPU / Arc (OpenVINO GPU)</option>
+                <option value="openvino_cpu">Intel CPU (OpenVINO CPU)</option>
+                <option value="rocm">AMD Radeon Linux (ROCm)</option>
+                <option value="directml">Windows DirectML (AMD / Intel / NVIDIA)</option>
+                <option value="cpu">CPU (Fallback)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="cfg-ffmpeg-accel">FFmpeg Video Enkodér (HW akcelerace)</label>
+              <select id="cfg-ffmpeg-accel">
+                <option value="auto">Auto (nejlepší funkční HW enkodér)</option>
+                <option value="nvenc">NVIDIA NVENC (h264_nvenc / hevc_nvenc)</option>
+                <option value="qsv">Intel Quick Sync (h264_qsv / hevc_qsv)</option>
+                <option value="vaapi">Linux VAAPI — Intel / AMD (h264_vaapi)</option>
+                <option value="amf">AMD AMF — Windows (h264_amf)</option>
+                <option value="cpu">CPU (libx264 / libx265)</option>
+              </select>
+            </div>
+
+            <label class="toggle-row">
+              <input id="cfg-hw-decode" type="checkbox" checked />
+              <span>Hardwarové dekódování videa (FFmpeg -hwaccel)</span>
+            </label>
+
+            <div class="form-group">
+              <label for="cfg-vaapi-device">Linux VAAPI render zařízení</label>
+              <input id="cfg-vaapi-device" type="text" class="text-input full" value="/dev/dri/renderD128" />
+            </div>
+
+            <button id="btn-save-hw-settings" class="btn btn-primary btn-block">Uložit HW nastavení</button>
+
+            <div id="hw-diagnostics" class="hw-diagnostics"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Source Face Inspector Modal (inspect detected faces on any source photo) -->
+  <div id="source-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="source-modal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 id="source-modal-title">Detekované obličeje ve zdrojové fotce</h3>
+          <p class="muted-text">Kliknutím vyber konkrétní obličej(e), které se mají použít pro Kirkify</p>
+        </div>
+        <button class="icon-btn" data-close-modal="source-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="canvas-stage compact-stage">
+          <div class="canvas-inner">
+            <img id="source-modal-img" alt="Zdrojový obrázek" />
+            <canvas id="source-modal-canvas"></canvas>
+          </div>
+        </div>
+        <div id="source-modal-faces" class="face-chips"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close-modal="source-modal">Hotovo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- API Key Auth Modal -->
+  <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3>Vyžadován API klíč</h3>
+      </div>
+      <div class="modal-body">
+        <p class="muted-text">Server je chráněn pomocí <code>KIRKIFY_API_KEY</code>. Zadej klíč pro přístup.</p>
+        <input id="input-api-key" type="password" class="text-input full" placeholder="Zadej API klíč…" />
+        <div id="auth-error" class="warn-text hidden">Neplatný API klíč.</div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-submit-api-key" class="btn btn-primary">Přihlásit</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

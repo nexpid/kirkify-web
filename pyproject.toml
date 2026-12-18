@@ -66,6 +66,9 @@ build-backend = "hatchling.build"
 packages = ["src/kirkify_web"]
 
 [tool.uv]
+override-dependencies = [
+    "onnxruntime; extra == 'cpu'",
+]
 conflicts = [
     [
         { extra = "cpu" },

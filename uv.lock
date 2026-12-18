@@ -14,6 +14,9 @@ conflicts = [[
     { package = "kirkify-web", extra = "rocm" },
 ]]
 
+[manifest]
+overrides = [{ name = "onnxruntime", marker = "extra == 'cpu'" }]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.7"
@@ -267,7 +270,6 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "onnx" },
-    { name = "onnxruntime" },
     { name = "opencv-python" },
     { name = "requests" },
     { name = "scikit-image" },
@@ -703,8 +705,8 @@ version = "1.32.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flatbuffers" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-11-kirkify-web-cpu') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-11-kirkify-web-cpu') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cpu' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-cuda12') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-directml') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-cuda12' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-openvino') or (extra == 'extra-11-kirkify-web-directml' and extra == 'extra-11-kirkify-web-rocm') or (extra == 'extra-11-kirkify-web-openvino' and extra == 'extra-11-kirkify-web-rocm')" },
     { name = "packaging" },
     { name = "protobuf" },
 ]

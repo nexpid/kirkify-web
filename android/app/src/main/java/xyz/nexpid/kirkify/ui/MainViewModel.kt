@@ -72,7 +72,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<AppSettings> = app.settingsStore.settings.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
-        AppSettings(),
+        app.settingsStore.initialSettings,
     )
     val modelStates: StateFlow<List<ModelUiState>> = app.modelManager.states
     val videoJobState: StateFlow<VideoJobState> = VideoJobBus.state
@@ -97,9 +97,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshSources() {
-        val (customs, builtins) = app.sourceFaceRepo.listAll()
-        _customSources.value = customs
-        _builtinSources.value = builtins
+        viewModelScope.launch {
+            val (customs, builtins) = withContext(Dispatchers.IO) {
+                app.sourceFaceRepo.listAll()
+            }
+            _customSources.value = customs
+            _builtinSources.value = builtins
+        }
     }
 
     fun clearBannerMessages() {

@@ -34,7 +34,7 @@ class OnnxFaceEngine(
     private val modelManager: ModelManager,
 ) {
     private val mutex = Mutex()
-    private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
+    private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
 
     private var detSession: OrtSession? = null
     private var recSession: OrtSession? = null
@@ -182,7 +182,11 @@ class OnnxFaceEngine(
         if (enhSession != null) return enhSession
         val f = modelManager.getModelFile(ModelSpec.GFPGAN_1_4_FP16)
         if (!f.exists()) return null
-        val enhBackend = if (backend == AiBackend.AUTO) AiBackend.CPU else backend
+        // GFPGAN 1.4 FP16 corrupts output channels (magenta artifacts) under XNNPACK on ARM64
+        val enhBackend = when (backend) {
+            AiBackend.AUTO, AiBackend.XNNPACK -> AiBackend.CPU
+            else -> backend
+        }
         val (s, _) = createSessionSafe(f, enhBackend, dynamicShapes = false)
         enhSession = s
         return s
@@ -551,7 +555,16 @@ class OnnxFaceEngine(
         val inputName = session.inputNames.first()
         createTypedTensor(session, inputName, blob, longArrayOf(1, 3, 512, 512)).use { t ->
             session.run(mapOf(inputName to t)).use { res ->
-                val out = readOutputAsFloats(res[0] as OnnxTensor)
+                val outTensor = res[0] as OnnxTensor
+                val out = readOutputAsFloats(outTensor)
+                val nanCount = out.count { !it.isFinite() }
+                if (nanCount > 0) {
+                    Log.w(TAG, "gfpgan outType=${outTensor.info.type} size=${out.size} nanInf=$nanCount")
+                }
+                if (nanCount > out.size / 10) {
+                    Log.w(TAG, "gfpgan output severely corrupted ($nanCount/${out.size}), skipping enhance")
+                    return crop512
+                }
                 val outPx = IntArray(hw)
                 for (i in 0 until hw) {
                     val r = FaceMath.toByteChannel((out[i].coerceIn(-1f, 1f) + 1f) * 127.5f)

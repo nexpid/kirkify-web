@@ -12,6 +12,7 @@ import xyz.nexpid.kirkify.engine.QualityPreset
 import xyz.nexpid.kirkify.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 
 private val Context.dataStore by preferencesDataStore(name = "kirkify_settings")
 
@@ -32,6 +33,8 @@ data class AppSettings(
 )
 
 class SettingsStore(private val context: Context) {
+    private val themePrefs = context.getSharedPreferences("kirkify_theme_cache", Context.MODE_PRIVATE)
+
     private object Keys {
         val THEME = stringPreferencesKey("theme_mode")
         val DYNAMIC = booleanPreferencesKey("dynamic_color")
@@ -46,6 +49,26 @@ class SettingsStore(private val context: Context) {
         val FRAME_STEP = intPreferencesKey("frame_step")
         val BITRATE = intPreferencesKey("video_bitrate_mbps")
         val SIM_THRESH = floatPreferencesKey("similarity_thresh")
+    }
+
+    /** Fast synchronous initial theme read to avoid Material You color flash on cold start. */
+    val initialSettings: AppSettings
+        get() {
+            val cachedTheme = runCatching {
+                ThemeMode.valueOf(themePrefs.getString("theme_mode", ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name)
+            }.getOrDefault(ThemeMode.SYSTEM)
+            val cachedDynamic = themePrefs.getBoolean("dynamic_color", false)
+            return AppSettings(
+                themeMode = cachedTheme,
+                dynamicColor = cachedDynamic,
+            )
+        }
+
+    private fun cacheTheme(themeMode: ThemeMode, dynamicColor: Boolean) {
+        themePrefs.edit()
+            .putString("theme_mode", themeMode.name)
+            .putBoolean("dynamic_color", dynamicColor)
+            .apply()
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -64,6 +87,8 @@ class SettingsStore(private val context: Context) {
             videoBitrateMbps = p[Keys.BITRATE] ?: 10,
             similarityThresh = p[Keys.SIM_THRESH] ?: 0.36f,
         )
+    }.onEach { s ->
+        cacheTheme(s.themeMode, s.dynamicColor)
     }
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
@@ -97,6 +122,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.FRAME_STEP] = next.frameStep
             prefs[Keys.BITRATE] = next.videoBitrateMbps
             prefs[Keys.SIM_THRESH] = next.similarityThresh
+            cacheTheme(next.themeMode, next.dynamicColor)
         }
     }
 }

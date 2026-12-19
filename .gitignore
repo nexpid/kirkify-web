@@ -11,3 +11,5 @@ build/
 .env
 .DS_Store
 Thumbs.db
+*.jks
+*.keystore

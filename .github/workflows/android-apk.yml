@@ -17,41 +17,93 @@ on:
 
 permissions:
   contents: write
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: Build Release APKs
+    name: Build & Release APKs
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: android
 
     steps:
+      - name: Try reusing existing APKs from main (on tag)
+        id: reuse
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OUT_DIR="$RUNNER_TEMP/release-apks"
+          mkdir -p "$OUT_DIR"
+          RUN_IDS=$(gh run list \
+            --repo "${{ github.repository }}" \
+            --workflow "android-apk.yml" \
+            --branch main \
+            --event push \
+            --commit "${{ github.sha }}" \
+            --status success \
+            --limit 5 \
+            --json databaseId \
+            --jq '.[].databaseId' || true)
+          for RUN_ID in $RUN_IDS; do
+            echo "Checking run $RUN_ID for kirkify-android-apks..."
+            if gh run download "$RUN_ID" \
+              --repo "${{ github.repository }}" \
+              --name kirkify-android-apks \
+              --dir "$OUT_DIR" && ls "$OUT_DIR"/kirkify-*.apk > /dev/null 2>&1; then
+              echo "Reusing APKs from run $RUN_ID"
+              echo "found=true" >> "$GITHUB_OUTPUT"
+              echo "APK_DIR=$OUT_DIR" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            rm -rf "$OUT_DIR"/*
+          done
+          echo "No reusable APKs found for ${{ github.sha }}, building from scratch."
+          echo "found=false" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
+        if: steps.reuse.outputs.found != 'true'
         uses: actions/checkout@v7
 
       - name: Set up JDK 17
+        if: steps.reuse.outputs.found != 'true'
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK and packages
+        if: steps.reuse.outputs.found != 'true'
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          { yes || true; } | "$SDKMGR" --licenses > /dev/null
-          "$SDKMGR" "platform-tools" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+          MISSING=()
+          [ -d "$SDK_ROOT/platform-tools" ] || MISSING+=("platform-tools")
+          [ -d "$SDK_ROOT/platforms/android-36" ] || MISSING+=("platforms;android-36")
+          [ -d "$SDK_ROOT/build-tools/35.0.0" ] || MISSING+=("build-tools;35.0.0")
+          if [ ${#MISSING[@]} -gt 0 ]; then
+            { yes || true; } | "$SDKMGR" --licenses > /dev/null
+            "$SDKMGR" "${MISSING[@]}" > /dev/null
+          fi
 
       - name: Set up Gradle
+        if: steps.reuse.outputs.found != 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Make gradlew executable
+        if: steps.reuse.outputs.found != 'true'
         run: chmod +x gradlew
 
       - name: Decode release keystore (if configured)
+        if: steps.reuse.outputs.found != 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -61,13 +113,15 @@ jobs:
           fi
 
       - name: Build Release APKs
+        if: steps.reuse.outputs.found != 'true'
         env:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        run: ./gradlew assembleRelease --no-daemon --build-cache --stacktrace
 
       - name: Rename APK artifacts
+        if: steps.reuse.outputs.found != 'true'
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "dev")
           SHORT_SHA=$(git rev-parse --short HEAD)
@@ -75,8 +129,10 @@ jobs:
             ABI=$(basename "$apk" | sed -E 's/^app-(.+)-release\.apk$/\1/')
             cp "$apk" "app/build/outputs/apk/release/kirkify-${VERSION}-${SHORT_SHA}-${ABI}.apk"
           done
+          echo "APK_DIR=android/app/build/outputs/apk/release" >> "$GITHUB_ENV"
 
       - name: Upload APK artifacts
+        if: steps.reuse.outputs.found != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: kirkify-android-apks
@@ -88,5 +144,5 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: android/app/build/outputs/apk/release/kirkify-*.apk
+          files: ${{ env.APK_DIR }}/kirkify-*.apk
           generate_release_notes: true

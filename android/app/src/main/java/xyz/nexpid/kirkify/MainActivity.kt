@@ -1,9 +1,21 @@
 package xyz.nexpid.kirkify
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
+import kotlin.math.hypot
+import kotlin.math.max
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -76,6 +88,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            installExpressiveSplashExit()
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
@@ -92,6 +108,103 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = settings.dynamicColor,
             ) {
                 KirkifyRoot(vm)
+            }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun installExpressiveSplashExit() {
+        splashScreen.setOnExitAnimationListener { splashView ->
+            val emphasizedDecel = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
+            val emphasizedAccel = PathInterpolator(0.3f, 0.0f, 0.8f, 0.15f)
+            val irisInterp = PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f)
+
+            val w = splashView.width.toFloat().coerceAtLeast(1f)
+            val h = splashView.height.toFloat().coerceAtLeast(1f)
+            val icon = splashView.iconView
+
+            val cx = if (icon != null && icon.width > 0) icon.x + icon.width / 2f else w / 2f
+            val cy = if (icon != null && icon.height > 0) icon.y + icon.height / 2f else h / 2f
+            val maxRadius = max(
+                max(hypot(cx, cy), hypot(w - cx, cy)),
+                max(hypot(cx, h - cy), hypot(w - cx, h - cy)),
+            )
+
+            // Replace flat splash background with a GPU-accelerated expanding circular iris hole
+            val bgColor = ContextCompat.getColor(this, R.color.splash_bg)
+            val cutoutPath = Path()
+            var revealRadius = 0f
+            val irisView = object : View(this) {
+                override fun onDraw(canvas: Canvas) {
+                    if (revealRadius > 0f) {
+                        cutoutPath.rewind()
+                        cutoutPath.addCircle(cx, cy, revealRadius, Path.Direction.CW)
+                        canvas.save()
+                        canvas.clipOutPath(cutoutPath)
+                        canvas.drawColor(bgColor)
+                        canvas.restore()
+                    } else {
+                        canvas.drawColor(bgColor)
+                    }
+                }
+            }
+            splashView.setBackgroundColor(Color.TRANSPARENT)
+            splashView.addView(
+                irisView,
+                0,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+
+            // Subtle scale-in settle on the Compose root underneath
+            val contentRoot = findViewById<View>(android.R.id.content)
+            contentRoot?.apply {
+                scaleX = 0.94f
+                scaleY = 0.94f
+                animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(460L)
+                    .setInterpolator(emphasizedDecel)
+                    .start()
+            }
+
+            // Icon pops outward and fades as the iris bursts open
+            icon?.animate()
+                ?.scaleX(1.35f)
+                ?.scaleY(1.35f)
+                ?.alpha(0f)
+                ?.setDuration(240L)
+                ?.setInterpolator(emphasizedAccel)
+                ?.start()
+
+            var removed = false
+            fun finishSplash() {
+                if (removed) return
+                removed = true
+                contentRoot?.apply {
+                    scaleX = 1f
+                    scaleY = 1f
+                }
+                splashView.remove()
+            }
+
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 480L
+                startDelay = 60L
+                interpolator = irisInterp
+                addUpdateListener { anim ->
+                    val frac = anim.animatedValue as Float
+                    revealRadius = frac * maxRadius
+                    irisView.invalidate()
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) = finishSplash()
+                    override fun onAnimationCancel(animation: Animator) = finishSplash()
+                })
+                start()
             }
         }
     }

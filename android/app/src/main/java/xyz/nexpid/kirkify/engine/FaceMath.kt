@@ -1,6 +1,7 @@
 package xyz.nexpid.kirkify.engine
 
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -140,7 +141,7 @@ object FaceMath {
         ) {
             reuseBitmap
         } else {
-            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            createBitmap(size, size)
         }
         val canvas = Canvas(out)
         canvas.drawColor(Color.BLACK)
@@ -455,7 +456,7 @@ object FaceMath {
         val y1 = (bbox[1] - padY).toInt().coerceIn(0, h - 1)
         val x2 = (bbox[2] + padX).toInt().coerceIn(x1 + 1, w)
         val y2 = (bbox[3] + padY).toInt().coerceIn(y1 + 1, h)
-        val thumbnail = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val thumbnail = createBitmap(size, size)
         Canvas(thumbnail).drawBitmap(
             src,
             android.graphics.Rect(x1, y1, x2, y2),

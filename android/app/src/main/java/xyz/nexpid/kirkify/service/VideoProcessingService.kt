@@ -1,5 +1,7 @@
 package xyz.nexpid.kirkify.service
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 import java.io.File
 
 enum class VideoJobStatus { IDLE, RUNNING, COMPLETED, FAILED, CANCELLED }
@@ -43,6 +46,7 @@ data class VideoJobState(
     val etaSeconds: Float = 0f,
     val lastPreview: Bitmap? = null,
     val outputFile: File? = null,
+    val gallerySaved: Boolean = false,
     val encoderName: String = "",
     val decoderName: String = "",
     val aiBackend: String = "",
@@ -79,8 +83,9 @@ object VideoJobBus {
 
 class VideoProcessingService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
+    private var timedOut = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -91,10 +96,11 @@ class VideoProcessingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
-            job?.cancel()
+            if (job == null) stopSelf() else job?.cancel()
             return START_NOT_STICKY
         }
 
+        if (job != null) return START_NOT_STICKY
         val req = VideoJobBus.pendingRequest
         if (req == null) {
             stopSelf()
@@ -103,19 +109,17 @@ class VideoProcessingService : Service() {
         VideoJobBus.pendingRequest = null
 
         val notif = buildNotification("Připravuji video…", 0, indeterminate = true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        try {
+            when {
+                Build.VERSION.SDK_INT >= 35 -> startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+                Build.VERSION.SDK_INT >= 29 -> startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                else -> startForeground(NOTIF_ID, notif)
+            }
+        } catch (e: RuntimeException) {
+            VideoJobBus.publish(VideoJobState(status = VideoJobStatus.FAILED, error = e.message ?: "Službu nelze spustit."))
+            stopSelf()
+            return START_NOT_STICKY
         }
-
-        VideoJobBus.publish(
-            VideoJobState(
-                status = VideoJobStatus.RUNNING,
-                fileName = req.fileName,
-                sourceLabel = req.sourceLabel,
-            )
-        )
 
         val app = application as KirkifyApp
         val outFile = File(File(cacheDir, "outputs").apply { mkdirs() }, "kirkify_${System.currentTimeMillis()}.mp4")
@@ -128,6 +132,7 @@ class VideoProcessingService : Service() {
             }
         }.getOrNull()
 
+        timedOut = false
         job = scope.launch {
             try {
                 var keptPreview: Bitmap? = null
@@ -169,9 +174,13 @@ class VideoProcessingService : Service() {
                     },
                 )
 
-                // Save automatically to Movies/Kirkify in Gallery
-                runCatching {
+                val saved = try {
                     MediaRepository.saveVideoFileToGallery(applicationContext, outFile, req.fileName)
+                    true
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    false
                 }
 
                 VideoJobBus.publish(
@@ -183,6 +192,7 @@ class VideoProcessingService : Service() {
                         facesSwapped = finalProg.facesSwapped,
                         fpsSpeed = finalProg.fpsSpeed,
                         outputFile = outFile,
+                        gallerySaved = saved,
                         encoderName = finalProg.encoderName,
                         decoderName = finalProg.decoderName,
                         aiBackend = finalProg.aiBackend,
@@ -192,8 +202,12 @@ class VideoProcessingService : Service() {
                     )
                 )
             } catch (_: CancellationException) {
+                outFile.delete()
                 VideoJobBus.publish(
-                    VideoJobBus.state.value.copy(status = VideoJobStatus.CANCELLED, error = "Zrušeno uživatelem.")
+                    VideoJobBus.state.value.copy(
+                        status = VideoJobStatus.CANCELLED,
+                        error = if (timedOut) "Vypršel časový limit Androidu pro zpracování videa." else "Zrušeno uživatelem.",
+                    )
                 )
             } catch (t: Throwable) {
                 VideoJobBus.publish(
@@ -204,6 +218,7 @@ class VideoProcessingService : Service() {
                 )
             } finally {
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+                job = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -211,18 +226,27 @@ class VideoProcessingService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        timedOut = true
+        job?.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notif_channel_video),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = getString(R.string.notif_channel_video_desc)
-            }
-            nm.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notif_channel_video),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.notif_channel_video_desc)
         }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
     private fun buildNotification(text: String, progress: Int, indeterminate: Boolean) =
@@ -253,6 +277,9 @@ class VideoProcessingService : Service() {
             .build()
 
     private fun updateNotification(text: String, progress: Int, indeterminate: Boolean) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIF_ID, buildNotification(text, progress, indeterminate))
     }
@@ -263,12 +290,20 @@ class VideoProcessingService : Service() {
         const val ACTION_CANCEL = "xyz.nexpid.kirkify.CANCEL_VIDEO"
 
         fun start(context: Context, request: VideoJobBus.Request) {
+            check(VideoJobBus.state.value.status != VideoJobStatus.RUNNING) { "Video se již zpracovává." }
             VideoJobBus.pendingRequest = request
+            VideoJobBus.publish(VideoJobState(
+                status = VideoJobStatus.RUNNING,
+                fileName = request.fileName,
+                sourceLabel = request.sourceLabel,
+            ))
             val intent = Intent(context, VideoProcessingService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                checkNotNull(context.startForegroundService(intent)) { "Službu nelze spustit." }
+            } catch (failure: RuntimeException) {
+                VideoJobBus.pendingRequest = null
+                VideoJobBus.reset()
+                throw failure
             }
         }
 

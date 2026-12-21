@@ -1,5 +1,7 @@
 package xyz.nexpid.kirkify
 
+import androidx.compose.ui.res.stringResource
+import androidx.core.graphics.withSave
 import android.Manifest
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
@@ -139,10 +141,10 @@ class MainActivity : ComponentActivity() {
                     if (revealRadius > 0f) {
                         cutoutPath.rewind()
                         cutoutPath.addCircle(cx, cy, revealRadius, Path.Direction.CW)
-                        canvas.save()
-                        canvas.clipOutPath(cutoutPath)
-                        canvas.drawColor(bgColor)
-                        canvas.restore()
+                        canvas.withSave {
+                            clipOutPath(cutoutPath)
+                            drawColor(bgColor)
+                        }
                     } else {
                         canvas.drawColor(bgColor)
                     }
@@ -246,7 +248,7 @@ private fun KirkifyRoot(viewModel: MainViewModel) {
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Text(
-                            "Kirkify",
+                            stringResource(R.string.app_name),
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp),
                         )

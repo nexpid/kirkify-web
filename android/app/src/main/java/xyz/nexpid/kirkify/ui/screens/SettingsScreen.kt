@@ -39,6 +39,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import xyz.nexpid.kirkify.data.DownloadStatus
 import xyz.nexpid.kirkify.data.ModelUiState
+import xyz.nexpid.kirkify.data.ModelSpec
+import xyz.nexpid.kirkify.service.VideoJobStatus
 import xyz.nexpid.kirkify.engine.AiBackend
 import xyz.nexpid.kirkify.ui.MainViewModel
 import xyz.nexpid.kirkify.ui.theme.ThemeMode
@@ -49,6 +51,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val models by viewModel.modelStates.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val activeBackend by viewModel.activeBackend.collectAsState()
+    val benchmark by viewModel.benchmark.collectAsState()
+    val studio by viewModel.studio.collectAsState()
+    val video by viewModel.videoJobState.collectAsState()
+    val testing = benchmark.running != null
+    val busy = studio.isDetecting || studio.isGeneratingPreview || studio.isRenderingImage ||
+        studio.isPreparingVideo || video.status == VideoJobStatus.RUNNING
+    val swapReady = models.any { it.spec == ModelSpec.INSWAPPER_128 && it.status == DownloadStatus.INSTALLED }
 
     Column(
         modifier = Modifier
@@ -87,9 +96,18 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     ) { Text("Stáhnout vše") }
                 }
 
+                if (models.any { it.spec.required && it.status != DownloadStatus.INSTALLED }) {
+                    OutlinedButton(
+                        onClick = { viewModel.downloadRecommendedModels(requiredOnly = true) },
+                        enabled = models.any { it.spec.required && it.status in listOf(DownloadStatus.NOT_INSTALLED, DownloadStatus.ERROR) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Stáhnout jen povinné modely") }
+                }
+
                 models.forEach { m ->
                     ModelRowCard(
                         model = m,
+                        canDelete = !testing && !busy,
                         onDownload = { viewModel.downloadModel(m.spec) },
                         onCancel = { viewModel.cancelModelDownload(m.spec) },
                         onDelete = { viewModel.deleteModel(m.spec) },
@@ -116,9 +134,40 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
+                Text(
+                    "Test porovná výměnu jednoho obličeje na tomto zařízení. Používá zkušební data bez fotek. " +
+                        "Nezahrnuje detekci, HD ani zpracování videa. Může trvat několik minut.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (testing) {
+                    Text("Testuji ${benchmark.running?.label}…", style = MaterialTheme.typography.titleSmall)
+                    OutlinedButton(onClick = viewModel::cancelBenchmark) { Text("Zastavit test") }
+                } else {
+                    OutlinedButton(
+                        onClick = viewModel::startBenchmark,
+                        enabled = swapReady && !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (swapReady) "Porovnat rychlost" else "Pro test stáhni INSwapper") }
+                }
+                benchmark.results.forEach { result ->
+                    val time = result.nanos?.let { "%.1f ms".format(it / 1e6) } ?: result.reason
+                    Text("${result.backend.label} • $time", style = MaterialTheme.typography.bodySmall)
+                }
+                benchmark.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                benchmark.fastest?.let { fastest ->
+                    Button(
+                        onClick = { viewModel.setAiBackend(fastest.backend) },
+                        enabled = !busy && fastest.backend != settings.aiBackend,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val action = if (fastest.backend == settings.aiBackend) "Používáš" else "Použít"
+                        Text("$action ${fastest.backend.label}")
+                    }
+                }
                 AiBackend.entries.forEach { backend ->
                     Surface(
                         onClick = { viewModel.setAiBackend(backend) },
+                        enabled = !testing && !busy,
                         shape = RoundedCornerShape(20.dp),
                         color = if (settings.aiBackend == backend) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -132,6 +181,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         ) {
                             RadioButton(
                                 selected = settings.aiBackend == backend,
+                                enabled = !testing && !busy,
                                 onClick = { viewModel.setAiBackend(backend) },
                             )
                             Column(Modifier.weight(1f)) {
@@ -256,6 +306,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
 @Composable
 private fun ModelRowCard(
     model: ModelUiState,
+    canDelete: Boolean,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
@@ -298,7 +349,7 @@ private fun ModelRowCard(
                         ) { Text("Zrušit") }
                     }
                     DownloadStatus.INSTALLED -> {
-                        TextButton(onClick = onDelete) { Text("Smazat") }
+                        TextButton(onClick = onDelete, enabled = canDelete) { Text("Smazat") }
                     }
                 }
             }

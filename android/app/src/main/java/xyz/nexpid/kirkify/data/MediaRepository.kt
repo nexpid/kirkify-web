@@ -18,7 +18,9 @@ import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import androidx.core.graphics.scale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -104,6 +106,14 @@ object MediaRepository {
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setScale(1f, -1f)
+                matrix.postRotate(90f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setScale(-1f, 1f)
+                matrix.postRotate(90f)
+            }
             else -> return bmp
         }
         return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
@@ -115,7 +125,7 @@ object MediaRepository {
         val scale = maxDim.toFloat() / longest.toFloat()
         val nw = (bmp.width * scale).roundToInt().coerceAtLeast(1)
         val nh = (bmp.height * scale).roundToInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(bmp, nw, nh, true)
+        return bmp.scale(nw, nh)
     }
 
     private inline fun <T> withVideo(context: Context, uri: Uri, read: (MediaMetadataRetriever) -> T): T {
@@ -134,9 +144,7 @@ object MediaRepository {
             val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            val fps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull() ?: 30f
-            } else 30f
+            val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull() ?: 30f
             val (effW, effH) = if (rot == 90 || rot == 270) h to w else w to h
             VideoInfo(effW, effH, dur, fps.coerceIn(1f, 120f), rot) to readFrame(retriever, 0)
         }
@@ -147,7 +155,7 @@ object MediaRepository {
     private fun readFrame(retriever: MediaMetadataRetriever, timeMs: Long): Bitmap? {
         val maxDim = 1280
         val timeUs = timeMs * 1000L
-        val option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+        val option = if (timeMs == 0L) MediaMetadataRetriever.OPTION_CLOSEST_SYNC else MediaMetadataRetriever.OPTION_CLOSEST
         val scaled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             runCatching { retriever.getScaledFrameAtTime(timeUs, option, maxDim, maxDim) }.getOrNull()
         } else null
@@ -158,51 +166,56 @@ object MediaRepository {
     }
 
     suspend fun savePngToGallery(context: Context, png: File, baseName: String): Uri =
-        withContext(Dispatchers.IO) {
-            val fileName = "${baseName.substringBeforeLast(".")}_kirkified_${System.currentTimeMillis()}.png"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Kirkify")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("Nepodařilo se vytvořit záznam v Galerii.")
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                png.inputStream().use { it.copyTo(out, 128 * 1024) }
-            } ?: error("Nelze zapsat obrázek do Galerie.")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                context.contentResolver.update(uri, values, null, null)
-            }
-            uri
-        }
+        saveToGallery(context, png, baseName, video = false)
 
     suspend fun saveVideoFileToGallery(context: Context, videoFile: File, baseName: String): Uri =
+        saveToGallery(context, videoFile, baseName, video = true)
+
+    private suspend fun saveToGallery(context: Context, file: File, baseName: String, video: Boolean): Uri =
         withContext(Dispatchers.IO) {
-            val fileName = "${baseName.substringBeforeLast(".")}_kirkified_${System.currentTimeMillis()}.mp4"
+            val size = file.length()
+            check(size > 0) { "Prázdný výstup." }
+            val resolver = context.contentResolver
+            val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val folder = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+            val ext = if (video) "mp4" else "png"
+            val name = baseName.substringAfterLast('/').substringBeforeLast('.').take(100)
             val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "${name}_kirkified_${System.currentTimeMillis()}.$ext")
+                put(MediaStore.MediaColumns.MIME_TYPE, if (video) "video/mp4" else "image/png")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Kirkify")
-                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/Kirkify")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
             }
-            val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("Nepodařilo se vytvořit video v Galerii.")
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(videoFile).use { input -> input.copyTo(out, 128 * 1024) }
-            } ?: error("Nelze zapsat video do Galerie.")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                context.contentResolver.update(uri, values, null, null)
+            val uri = resolver.insert(collection, values) ?: error("Nelze zapisovat do galerie.")
+            try {
+                val job = currentCoroutineContext()
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input ->
+                        val buffer = ByteArray(128 * 1024)
+                        var written = 0L
+                        while (true) {
+                            job.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            written += n
+                        }
+                        check(written == size) { "Neúplný výstup." }
+                    }
+                } ?: error("Nelze otevřít výstup v galerii.")
+                job.ensureActive()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    check(resolver.update(uri, values, null, null) > 0) { "Zveřejnění v galerii selhalo." }
+                }
+                uri
+            } catch (failure: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw failure
             }
-            uri
         }
 
     fun writeBitmapToCache(context: Context, bitmap: Bitmap, name: String = "preview.png"): File {

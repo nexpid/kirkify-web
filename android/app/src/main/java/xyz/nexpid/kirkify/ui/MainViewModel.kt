@@ -15,6 +15,7 @@ import xyz.nexpid.kirkify.data.SourceFaceItem
 import xyz.nexpid.kirkify.data.SourceMode
 import xyz.nexpid.kirkify.data.VideoInfo
 import xyz.nexpid.kirkify.engine.AiBackend
+import xyz.nexpid.kirkify.engine.BenchmarkState
 import xyz.nexpid.kirkify.engine.DetectedFace
 import xyz.nexpid.kirkify.engine.QualityPreset
 import xyz.nexpid.kirkify.engine.SwapOptions
@@ -59,6 +60,7 @@ data class StudioUiState(
     val isRenderingImage: Boolean = false,
     val outputImageBitmap: Bitmap? = null,
     val outputImageFile: File? = null,
+    val imageSaved: Boolean = false,
     val sourceMode: SourceMode = SourceMode.HD_KIRK,
     val selectedSources: List<SelectedSourceRef> = emptyList(),
     val message: String? = null,
@@ -104,6 +106,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val inspector: StateFlow<SourceInspectorState?> = _inspector.asStateFlow()
 
     val activeBackend: StateFlow<String> = app.faceEngine.activeBackendState
+    private val _benchmark = MutableStateFlow(BenchmarkState())
+    val benchmark = _benchmark.asStateFlow()
+    private var benchmarkJob: Job? = null
+
+    fun startBenchmark() {
+        val current = studio.value
+        if (benchmarkJob?.isActive == true || videoJobState.value.status == VideoJobStatus.RUNNING ||
+            current.isPreparingVideo || current.isRenderingImage || current.isGeneratingPreview || current.isDetecting
+        ) return
+        _benchmark.value = BenchmarkState(running = AiBackend.CPU)
+        benchmarkJob = viewModelScope.launch {
+            try {
+                app.faceEngine.benchmark { _benchmark.value = it }
+            } catch (cancel: CancellationException) {
+                _benchmark.value = BenchmarkState(message = "Test zastaven.")
+                throw cancel
+            } catch (e: Exception) {
+                _benchmark.value = BenchmarkState(message = e.message ?: "Test se nezdařil.")
+            }
+        }
+    }
+
+    fun cancelBenchmark() {
+        benchmarkJob?.cancel()
+    }
 
     init {
         refreshSources()
@@ -168,9 +195,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ==================== Models ====================
 
     fun downloadModel(spec: ModelSpec) = app.modelManager.startDownload(spec)
-    fun downloadRecommendedModels() = app.modelManager.downloadRecommended()
+    fun downloadRecommendedModels(requiredOnly: Boolean = false) = app.modelManager.downloadRecommended(requiredOnly)
     fun cancelModelDownload(spec: ModelSpec) = app.modelManager.cancelDownload(spec)
     fun deleteModel(spec: ModelSpec) = viewModelScope.launch {
+        if (_benchmark.value.running != null || videoJobState.value.status == VideoJobStatus.RUNNING ||
+            studio.value.isPreparingVideo || studio.value.isRenderingImage || studio.value.isGeneratingPreview
+        ) return@launch
+        if (spec == ModelSpec.INSWAPPER_128) _benchmark.value = BenchmarkState()
         photoCache.clear()
         app.faceEngine.unload()
         if (spec == ModelSpec.REC_W600K_R50) {
@@ -457,7 +488,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _studio.update { it.copy(error = "Nejprve stáhni povinné AI modely.") }
             return
         }
-        if (st.isRenderingImage || st.isPreparingVideo || st.isDetecting || st.isGeneratingPreview) return
+        if (st.isRenderingImage || st.isPreparingVideo || st.isDetecting || st.isGeneratingPreview ||
+            _benchmark.value.running != null || videoJobState.value.status == VideoJobStatus.RUNNING
+        ) return
+        if (!st.swapAllFaces && st.selectedTargetFaces.isEmpty()) {
+            _studio.update { it.copy(error = "Vyber alespoň jeden obličej nebo zapni výměnu všech.") }
+            return
+        }
         if (st.isVideo) {
             startVideoRender(uri, st)
         } else {
@@ -479,18 +516,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val cacheFile = withContext(Dispatchers.IO) {
                     MediaRepository.writeBitmapToCache(ctx, swapped, "kirkify_${System.currentTimeMillis()}.png")
                 }
-                MediaRepository.savePngToGallery(ctx, cacheFile, st.mediaName)
+                val saved = try {
+                    MediaRepository.savePngToGallery(ctx, cacheFile, st.mediaName)
+                    true
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    false
+                }
                 _studio.update {
                     if (it.baseBitmap !== frame) return@update it
                     it.copy(
                         outputImageBitmap = swapped,
                         outputImageFile = cacheFile,
+                        imageSaved = saved,
                         isRenderingImage = false,
-                        message = "Hotovo & uloženo do Galerie ($count obličej(ů) • $srcLabel)",
+                        message = if (saved) "Uloženo do galerie ($count • $srcLabel)" else null,
                     )
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (t: Throwable) {
-                _studio.update { it.copy(isRenderingImage = false, error = t.message ?: "Render selhal.") }
+                _studio.update { if (it.baseBitmap !== frame) it else it.copy(isRenderingImage = false, error = t.message ?: "Render selhal.") }
             }
         }
     }

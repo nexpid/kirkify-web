@@ -2,9 +2,13 @@
 
 Nativní Android aplikace (**Kotlin + Jetpack Compose + Material 3 Expressive**) pro **100% lokální (on-device)** Kirkify fotek i videí bez nutnosti PC serveru.
 
-## Optimalizace (v0.3.3) & Turbo pro video
+## Optimalizace (v0.3.4) & Turbo pro video
 
 Aplikace používá stejné optimalizace na všech podporovaných čipech:
+
+- **Měření akcelerace přímo v aplikaci:** v záložce **Modely** můžeš porovnat CPU, XNNPACK, WebGPU a NNAPI na stejném testovacím vstupu. Výběr doporučeného backendu měří jen INSwapper; nezahrnuje detekci, HD ani kodeky, takže konečnou rychlost ověř stejným videem. Test může trvat několik minut.
+- **Odolnější modely a export:** stažené modely se ověřují podle velikosti a SHA-256. Video export hlídá timeout kodeků a platný MP4; při neúspěšném uložení do galerie zůstane výsledek dostupný ke sdílení.
+- **Méně režie při zpracování:** opakovaně se používají výstupní buffery detektoru, přeskočí se kopírování úrovní bez kandidátů a YUV převod pracuje s výřezem dekodéru a průměruje chroma přes celé bloky 2×2.
 
 - **Okamžitá detekce při výběru fotky/videa:** načte se pouze detektor `det_500m.onnx` (~2,5 MB) bez předčasného načítání `inswapper_128.onnx` a `w600k_r50.onnx`. Identita cílové osoby ve videu se počítá až těsně před exportem.
 - **Rychlý náhled a export fotek:** Studio a Knihovna sdílejí mezipaměť miniatur, export fotky znovu využije již detekované obličeje i nezměněný náhled (`PhotoRenderCache`), GFPGAN FP16 převody běží přes předpočítanou 64K tabulku (`EnhancerChannels`) a PNG se komprimuje pouze jednou pro sdílení i Galerii.
@@ -49,7 +53,7 @@ Pokud chceš nainstalovat separátní balíček `xyz.nexpid.kirkify.mtk` (*Kirki
 
 ```bash
 cd android
-./gradlew -PmtkBuild :app:testReleaseUnitTest :app:assembleRelease
+./gradlew -PmtkBuild :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
 ```
 
 ### Měření detekce na počítači

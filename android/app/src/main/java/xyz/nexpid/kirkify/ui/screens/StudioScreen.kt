@@ -1,5 +1,8 @@
 package xyz.nexpid.kirkify.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -104,6 +107,7 @@ fun StudioScreen(
     val settings = preferences.forMedia(st.isVideo)
     val modelStates by viewModel.modelStates.collectAsState()
     val videoJob by viewModel.videoJobState.collectAsState()
+    val benchmark by viewModel.benchmark.collectAsState()
     val customs by viewModel.customSources.collectAsState()
     val builtins by viewModel.builtinSources.collectAsState()
 
@@ -116,6 +120,10 @@ fun StudioScreen(
 
     var advancedOpen by remember { mutableStateOf(false) }
 
+    val galleryPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Even when permission is denied, the cache copy can still be shared.
+        viewModel.startKirkify()
+    }
     val mediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -285,7 +293,7 @@ fun StudioScreen(
                             }
                             FilledTonalButton(
                                 onClick = { viewModel.runPreviewSwap() },
-                                enabled = !st.isGeneratingPreview && !st.isDetecting && !st.isRenderingImage && requiredReady,
+                                enabled = benchmark.running == null && !st.isGeneratingPreview && !st.isDetecting && !st.isRenderingImage && requiredReady,
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             ) {
                                 if (st.isGeneratingPreview) {
@@ -799,8 +807,14 @@ fun StudioScreen(
                 }
 
                 Button(
-                    onClick = { viewModel.startKirkify() },
-                    enabled = st.mediaUri != null && requiredReady && !st.isRenderingImage &&
+                    onClick = {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                            ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            galleryPermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        } else viewModel.startKirkify()
+                    },
+                    enabled = benchmark.running == null && st.mediaUri != null && requiredReady && !st.isRenderingImage &&
                         !st.isPreparingVideo && !st.isDetecting && !st.isGeneratingPreview &&
                         videoJob.status != VideoJobStatus.RUNNING,
                     modifier = Modifier
@@ -822,7 +836,7 @@ fun StudioScreen(
                     } else {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Spustit Kirkify", style = MaterialTheme.typography.labelLarge)
+                        Text(if (benchmark.running != null) "Probíhá test rychlosti" else "Spustit Kirkify", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -841,7 +855,10 @@ fun StudioScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Výsledek (uloženo do Galerie)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (st.imageSaved) "Obrázek uložen do galerie" else "Uložení do galerie selhalo. Obrázek můžeš sdílet.",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                     Image(
                         bitmap = outBmp.asImageBitmap(),
                         contentDescription = "Hotový obrázek",
@@ -887,7 +904,8 @@ fun StudioScreen(
                         Text(
                             when (videoJob.status) {
                                 VideoJobStatus.RUNNING -> "Renderuji video (${(videoJob.progress * 100).toInt()}%)"
-                                VideoJobStatus.COMPLETED -> "Video hotovo (Movies/Kirkify)"
+                                VideoJobStatus.COMPLETED -> if (videoJob.gallerySaved) "Video uloženo do galerie"
+                                else "Uložení do galerie selhalo. Video můžeš sdílet."
                                 VideoJobStatus.CANCELLED -> "Zrušeno"
                                 VideoJobStatus.FAILED -> "Render selhal"
                                 VideoJobStatus.IDLE -> ""

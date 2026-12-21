@@ -12,8 +12,8 @@ android {
         applicationId = "xyz.nexpid.kirkify"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "0.3.3"
+        versionCode = 34
+        versionName = "0.3.4"
         if (providers.gradleProperty("mtkBuild").isPresent) {
             applicationIdSuffix = ".mtk"
             versionNameSuffix = "-fast"

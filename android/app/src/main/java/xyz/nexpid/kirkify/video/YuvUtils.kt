@@ -2,6 +2,7 @@ package xyz.nexpid.kirkify.video
 
 import android.graphics.Bitmap
 import android.media.Image
+import androidx.core.graphics.createBitmap
 import java.nio.ByteBuffer
 
 /**
@@ -46,8 +47,11 @@ object YuvUtils {
         reuseBitmap: Bitmap? = null,
         scratch: YuvScratch = YuvScratch(),
     ): Bitmap {
-        val w = image.width
-        val h = image.height
+        val crop = image.cropRect
+        val w = crop.width()
+        val h = crop.height()
+        require(w > 0 && h > 0 && crop.left >= 0 && crop.top >= 0 &&
+            crop.right <= image.width && crop.bottom <= image.height) { "Neplatný výřez dekodéru." }
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
@@ -76,15 +80,42 @@ object YuvUtils {
         val outH = if (rot == 90 || rot == 270) w else h
         val pixels = scratch.ensurePixels(w * h)
 
+        convertPlanes(scratch, w, h, crop.left, crop.top, rot, yRowStride, yPixStride, uvRowStride, uvPixStride)
+
+        val bmp = if (
+            reuseBitmap != null &&
+            reuseBitmap.isMutable &&
+            reuseBitmap.width == outW &&
+            reuseBitmap.height == outH &&
+            reuseBitmap.config == Bitmap.Config.ARGB_8888
+        ) {
+            reuseBitmap
+        } else {
+            createBitmap(outW, outH)
+        }
+        bmp.setPixels(pixels, 0, outW, 0, 0, outW, outH)
+        return bmp
+    }
+
+    /** Android YUV_420_888 has identical U and V row and pixel strides. */
+    internal fun convertPlanes(
+        scratch: YuvScratch, w: Int, h: Int, left: Int, top: Int, rot: Int,
+        yRowStride: Int, yPixStride: Int, uvRowStride: Int, uvPixStride: Int,
+    ) {
+        val outW = if (rot == 90 || rot == 270) h else w
+        val pixels = scratch.pixels
+        val yBytes = scratch.yBytes
+        val uBytes = scratch.uBytes
+        val vBytes = scratch.vBytes
         // Fast path: standard contiguous Y + 0° rotation
-        if (rot == 0 && yPixStride == 1) {
+        if (rot == 0 && yPixStride == 1 && left % 2 == 0) {
             for (y in 0 until h) {
-                val yRowOff = y * yRowStride
-                val uvRowOff = (y shr 1) * uvRowStride
+                val yRowOff = (y + top) * yRowStride + left * yPixStride
+                val uvRowOff = ((y + top) shr 1) * uvRowStride
                 var outIdx = y * w
                 var x = 0
                 while (x < w) {
-                    val uvIdx = uvRowOff + (x shr 1) * uvPixStride
+                    val uvIdx = uvRowOff + ((x + left) shr 1) * uvPixStride
                     val u = (uBytes[uvIdx].toInt() and 0xFF) - 128
                     val v = (vBytes[uvIdx].toInt() and 0xFF) - 128
                     val rDelta = 1634 * v
@@ -119,11 +150,11 @@ object YuvUtils {
         } else {
             // Fused rotation + arbitrary pixel stride (zero extra Bitmap allocation!)
             for (y in 0 until h) {
-                val yRowOff = y * yRowStride
-                val uvRowOff = (y shr 1) * uvRowStride
+                val yRowOff = (y + top) * yRowStride + left * yPixStride
+                val uvRowOff = ((y + top) shr 1) * uvRowStride
                 for (x in 0 until w) {
                     val yy = (yBytes[yRowOff + x * yPixStride].toInt() and 0xFF) - 16
-                    val uvIdx = uvRowOff + (x shr 1) * uvPixStride
+                    val uvIdx = uvRowOff + ((x + left) shr 1) * uvPixStride
                     val u = (uBytes[uvIdx].toInt() and 0xFF) - 128
                     val v = (vBytes[uvIdx].toInt() and 0xFF) - 128
 
@@ -146,19 +177,6 @@ object YuvUtils {
             }
         }
 
-        val bmp = if (
-            reuseBitmap != null &&
-            reuseBitmap.isMutable &&
-            reuseBitmap.width == outW &&
-            reuseBitmap.height == outH &&
-            reuseBitmap.config == Bitmap.Config.ARGB_8888
-        ) {
-            reuseBitmap
-        } else {
-            Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        }
-        bmp.setPixels(pixels, 0, outW, 0, 0, outW, outH)
-        return bmp
     }
 
     /**
@@ -176,6 +194,23 @@ object YuvUtils {
     ): Int {
         val w = bitmap.width
         val h = bitmap.height
+        val pixels = scratch.ensurePixels(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        return encodePixels(scratch, w, h, dest, semiPlanar, rowStride, sliceHeight)
+    }
+
+    private fun luma(pixel: Int): Byte {
+        val r = (pixel ushr 16) and 255
+        val g = (pixel ushr 8) and 255
+        val b = pixel and 255
+        return (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
+    }
+
+    internal fun encodePixels(
+        scratch: YuvScratch, w: Int, h: Int, dest: ByteBuffer, semiPlanar: Boolean,
+        rowStride: Int, sliceHeight: Int,
+    ): Int {
+        require(w > 0 && h > 0 && w % 2 == 0 && h % 2 == 0) { "YUV420 vyžaduje sudé rozměry." }
         val stride = rowStride.coerceAtLeast(w)
         val sliceH = sliceHeight.coerceAtLeast(h)
         val yPlaneSize = stride * sliceH
@@ -187,9 +222,9 @@ object YuvUtils {
             yPlaneSize + uvRowStride * uvSliceH * 2
         }
 
-        val pixels = scratch.ensurePixels(w * h)
+        require(total in 1..dest.capacity()) { "Enkodér neposkytl dost místa pro celý snímek." }
+        val pixels = scratch.pixels
         val out = scratch.ensureYuvOut(total)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
         val vStart = yPlaneSize + uvRowStride * uvSliceH
 
@@ -197,76 +232,41 @@ object YuvUtils {
         while (row < h) {
             val srcRow0 = row * w
             val dstRow0 = row * stride
-            val hasNextRow = (row + 1) < h
             val srcRow1 = srcRow0 + w
             val dstRow1 = dstRow0 + stride
-            val uvRowIdx = row shr 1
-            var uvPos = yPlaneSize + uvRowIdx * uvRowStride
-            var uPlanarPos = yPlaneSize + uvRowIdx * uvRowStride
-            var vPlanarPos = vStart + uvRowIdx * uvRowStride
+            val uvOffset = (row shr 1) * uvRowStride
+            var uPos = yPlaneSize + uvOffset
+            var vPos = if (semiPlanar) uPos + 1 else vStart + uvOffset
+            val uvStep = if (semiPlanar) 2 else 1
 
             var col = 0
             while (col < w) {
                 val p0 = pixels[srcRow0 + col]
-                val r0 = (p0 shr 16) and 0xFF
-                val g0 = (p0 shr 8) and 0xFF
-                val b0 = p0 and 0xFF
-                var y0 = ((66 * r0 + 129 * g0 + 25 * b0 + 128) shr 8) + 16
-                if (y0 < 0) y0 = 0 else if (y0 > 255) y0 = 255
-                out[dstRow0 + col] = y0.toByte()
+                val p1 = pixels[srcRow0 + col + 1]
+                val p2 = pixels[srcRow1 + col]
+                val p3 = pixels[srcRow1 + col + 1]
+                out[dstRow0 + col] = luma(p0)
+                out[dstRow0 + col + 1] = luma(p1)
+                out[dstRow1 + col] = luma(p2)
+                out[dstRow1 + col + 1] = luma(p3)
 
-                if (col + 1 < w) {
-                    val p1 = pixels[srcRow0 + col + 1]
-                    val r1 = (p1 shr 16) and 0xFF
-                    val g1 = (p1 shr 8) and 0xFF
-                    val b1 = p1 and 0xFF
-                    var y1 = ((66 * r1 + 129 * g1 + 25 * b1 + 128) shr 8) + 16
-                    if (y1 < 0) y1 = 0 else if (y1 > 255) y1 = 255
-                    out[dstRow0 + col + 1] = y1.toByte()
-                }
-
-                if (hasNextRow) {
-                    val p2 = pixels[srcRow1 + col]
-                    val r2 = (p2 shr 16) and 0xFF
-                    val g2 = (p2 shr 8) and 0xFF
-                    val b2 = p2 and 0xFF
-                    var y2 = ((66 * r2 + 129 * g2 + 25 * b2 + 128) shr 8) + 16
-                    if (y2 < 0) y2 = 0 else if (y2 > 255) y2 = 255
-                    out[dstRow1 + col] = y2.toByte()
-
-                    if (col + 1 < w) {
-                        val p3 = pixels[srcRow1 + col + 1]
-                        val r3 = (p3 shr 16) and 0xFF
-                        val g3 = (p3 shr 8) and 0xFF
-                        val b3 = p3 and 0xFF
-                        var y3 = ((66 * r3 + 129 * g3 + 25 * b3 + 128) shr 8) + 16
-                        if (y3 < 0) y3 = 0 else if (y3 > 255) y3 = 255
-                        out[dstRow1 + col + 1] = y3.toByte()
-                    }
-                }
-
-                if ((col + 1) < w && hasNextRow) {
-                    var u = (((-38 * r0 - 74 * g0 + 112 * b0 + 128) shr 8) + 128)
-                    var v = (((112 * r0 - 94 * g0 - 18 * b0 + 128) shr 8) + 128)
-                    if (u < 0) u = 0 else if (u > 255) u = 255
-                    if (v < 0) v = 0 else if (v > 255) v = 255
-                    if (semiPlanar) {
-                        out[uvPos++] = u.toByte()
-                        out[uvPos++] = v.toByte()
-                    } else {
-                        out[uPlanarPos++] = u.toByte()
-                        out[vPlanarPos++] = v.toByte()
-                    }
-                }
+                // Average each 2x2 chroma block without channel carry or per-pixel branches.
+                val rb = (p0 and 0xff00ff) + (p1 and 0xff00ff) + (p2 and 0xff00ff) + (p3 and 0xff00ff)
+                val r = rb ushr 16
+                val g = ((p0 and 0xff00) + (p1 and 0xff00) + (p2 and 0xff00) + (p3 and 0xff00)) ushr 8
+                val b = rb and 0xffff
+                out[uPos] = (((-38 * r - 74 * g + 112 * b + 512) shr 10) + 128).toByte()
+                out[vPos] = (((112 * r - 94 * g - 18 * b + 512) shr 10) + 128).toByte()
+                uPos += uvStep
+                vPos += uvStep
                 col += 2
             }
             row += 2
         }
 
-        val writeLen = total.coerceAtMost(dest.capacity())
         dest.clear()
-        dest.put(out, 0, writeLen)
+        dest.put(out, 0, total)
         dest.flip()
-        return writeLen
+        return total
     }
 }

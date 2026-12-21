@@ -1,10 +1,13 @@
 package xyz.nexpid.kirkify.data
 
 import android.content.Context
+import android.os.StatFs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +26,8 @@ enum class ModelSpec(
     val fileName: String,
     val url: String,
     val approxSizeMb: Int,
+    val bytes: Long,
+    val sha256: String,
     val required: Boolean,
 ) {
     DET_500M(
@@ -32,6 +37,8 @@ enum class ModelSpec(
         fileName = "det_500m.onnx",
         url = "https://huggingface.co/deepghs/insightface/resolve/4e1f33d3fe0e50a0945f3a53ab94ae8977ae7ddb/buffalo_s/det_500m.onnx",
         approxSizeMb = 3,
+        bytes = 2524817L,
+        sha256 = "5e4447f50245bbd7966bd6c0fa52938c61474a04ec7def48753668a9d8b4ea3a",
         required = true,
     ),
     REC_W600K_R50(
@@ -41,6 +48,8 @@ enum class ModelSpec(
         fileName = "w600k_r50.onnx",
         url = "https://huggingface.co/deepghs/insightface/resolve/4e1f33d3fe0e50a0945f3a53ab94ae8977ae7ddb/buffalo_l/w600k_r50.onnx",
         approxSizeMb = 167,
+        bytes = 174383860L,
+        sha256 = "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43",
         required = true,
     ),
     INSWAPPER_128(
@@ -50,6 +59,8 @@ enum class ModelSpec(
         fileName = "inswapper_128.onnx",
         url = "https://bk4vz20t6s.ufs.sh/f/5eVwDsd8R3jL5kumGF8R3jLVwUJfdOu8cQ4ymMqAFeW7zrEX",
         approxSizeMb = 529,
+        bytes = 554253681L,
+        sha256 = "e4a3f08c753cb72d04e10aa0f7dbe3deebbf39567d4ead6dce08e98aa49e16af",
         required = true,
     ),
     GFPGAN_1_4_FP16(
@@ -59,6 +70,8 @@ enum class ModelSpec(
         fileName = "gfpgan_1.4_fp16.onnx",
         url = "https://huggingface.co/Lakes0001/ai-photo-models/resolve/ab80c4d0cc7f210e1c8c6100ee008eaa51b5e347/gfpgan_1.4_fp16.onnx",
         approxSizeMb = 162,
+        bytes = 170261734L,
+        sha256 = "a94d1ae4353e9fee4f7dae2639bf9b3311188eab3d40b9ec8cc821e8aa42db3c",
         required = false,
     ),
 }
@@ -77,6 +90,10 @@ data class ModelUiState(
 
 class ModelManager(context: Context) {
     private val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
+    init {
+        // Only this application process writes to the model directory.
+        modelsDir.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = mutableMapOf<String, Job>()
 
@@ -85,7 +102,7 @@ class ModelManager(context: Context) {
 
     private fun buildInitialStates(): List<ModelUiState> = ModelSpec.entries.map { spec ->
         val file = getModelFile(spec)
-        val ok = file.exists() && file.length() > 1024L
+        val ok = isInstalled(spec)
         ModelUiState(
             spec = spec,
             status = if (ok) DownloadStatus.INSTALLED else DownloadStatus.NOT_INSTALLED,
@@ -99,144 +116,119 @@ class ModelManager(context: Context) {
 
     fun isInstalled(spec: ModelSpec): Boolean {
         val f = getModelFile(spec)
-        return f.exists() && f.length() > 1024L
+        return f.isFile && f.length() == spec.bytes
     }
 
     fun requiredModelsReady(): Boolean =
         ModelSpec.entries.filter { it.required }.all { isInstalled(it) }
 
-    fun refresh() {
-        _states.value = buildInitialStates()
-    }
-
+    @Synchronized
     fun startDownload(spec: ModelSpec) {
-        if (jobs[spec.id]?.isActive == true) return
-        updateState(spec) {
-            it.copy(status = DownloadStatus.DOWNLOADING, progress = 0f, speedMbps = 0f, error = null)
-        }
-        jobs[spec.id] = scope.launch {
+        if (jobs.containsKey(spec.id) || isInstalled(spec)) return
+        updateState(spec) { ModelUiState(spec, DownloadStatus.DOWNLOADING, totalBytes = spec.bytes) }
+        val download = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = checkNotNull(coroutineContext[Job])
             val target = getModelFile(spec)
-            val part = File(modelsDir, "${spec.fileName}.part")
+            // A cancelled reader may still be returning from a blocking network call.
+            val part = File(modelsDir, "${spec.fileName}.${java.util.UUID.randomUUID()}.part")
             try {
+                check(StatFs(modelsDir.absolutePath).availableBytes >= spec.bytes) { "Nedostatek místa pro model." }
                 val conn = openFollowingRedirects(spec.url)
                 try {
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        throw IllegalStateException("Server vrátil HTTP $code")
-                    }
-                    val total = conn.contentLengthLong.coerceAtLeast(0L)
-                    var downloaded = 0L
+                    check(conn.responseCode == 200) { "Server vrátil HTTP ${conn.responseCode}" }
                     val startNs = System.nanoTime()
-                    var lastEmitNs = 0L
-
+                    var lastEmitNs = startNs
                     conn.inputStream.use { input ->
                         FileOutputStream(part).use { output ->
-                            val buf = ByteArray(128 * 1024)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read == -1) break
-                                output.write(buf, 0, read)
-                                downloaded += read
+                            copyModel(input, output, spec.bytes, spec.sha256) { downloaded ->
                                 val now = System.nanoTime()
-                                if (now - lastEmitNs >= 200_000_000L) {
+                                if (now - lastEmitNs >= 250_000_000L) {
                                     lastEmitNs = now
-                                    val elapsedSec = ((now - startNs) / 1e9).coerceAtLeast(0.001)
-                                    val speed = ((downloaded / (1024.0 * 1024.0)) / elapsedSec).toFloat()
-                                    val pct = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
-                                    updateState(spec) {
-                                        it.copy(
-                                            status = DownloadStatus.DOWNLOADING,
-                                            progress = pct,
-                                            speedMbps = speed,
-                                            downloadedBytes = downloaded,
-                                            totalBytes = total,
-                                        )
+                                    val speed = downloaded / (1024.0 * 1024) / ((now - startNs) / 1e9)
+                                    synchronized(this@ModelManager) {
+                                        if (jobs[spec.id] === owner) updateState(spec) {
+                                            it.copy(progress = downloaded.toFloat() / spec.bytes,
+                                                speedMbps = speed.toFloat(), downloadedBytes = downloaded)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    if (!part.renameTo(target)) {
-                        part.copyTo(target, overwrite = true)
-                        part.delete()
-                    }
-                    updateState(spec) {
-                        it.copy(
-                            status = DownloadStatus.INSTALLED,
-                            progress = 1f,
-                            speedMbps = 0f,
-                            downloadedBytes = target.length(),
-                            totalBytes = target.length(),
-                            error = null,
-                        )
-                    }
                 } finally {
                     conn.disconnect()
                 }
-            } catch (_: CancellationException) {
-                part.delete()
-                updateState(spec) {
-                    it.copy(status = DownloadStatus.NOT_INSTALLED, progress = 0f, speedMbps = 0f, error = null)
+                synchronized(this@ModelManager) {
+                    owner.ensureActive()
+                    check(jobs[spec.id] === owner)
+                    check(part.renameTo(target)) { "Model se nepodařilo uložit." }
+                    jobs.remove(spec.id)
+                    updateState(spec) {
+                        ModelUiState(spec, DownloadStatus.INSTALLED, progress = 1f,
+                            downloadedBytes = spec.bytes, totalBytes = spec.bytes)
+                    }
                 }
-            } catch (t: Throwable) {
-                part.delete()
-                updateState(spec) {
-                    it.copy(
-                        status = DownloadStatus.ERROR,
-                        progress = 0f,
-                        speedMbps = 0f,
-                        error = t.message ?: "Stahování selhalo",
-                    )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                synchronized(this@ModelManager) {
+                    if (jobs[spec.id] === owner) {
+                        jobs.remove(spec.id)
+                        updateState(spec) {
+                            ModelUiState(spec, DownloadStatus.ERROR, error = e.message ?: "Stahování selhalo")
+                        }
+                    }
                 }
             } finally {
-                jobs.remove(spec.id)
+                part.delete()
             }
         }
+        jobs[spec.id] = download
+        download.start()
     }
 
-    fun downloadRecommended() {
-        ModelSpec.entries.forEach { spec ->
-            if (!isInstalled(spec) && jobs[spec.id]?.isActive != true) {
-                startDownload(spec)
-            }
-        }
+    fun downloadRecommended(requiredOnly: Boolean = false) {
+        ModelSpec.entries.filter { !requiredOnly || it.required }.forEach(::startDownload)
     }
 
+    @Synchronized
     fun cancelDownload(spec: ModelSpec) {
-        jobs.remove(spec.id)?.cancel()
+        val task = jobs.remove(spec.id) ?: return
+        task.cancel()
+        updateState(spec) { ModelUiState(spec, DownloadStatus.NOT_INSTALLED) }
     }
 
+    @Synchronized
     fun deleteModel(spec: ModelSpec) {
         cancelDownload(spec)
-        getModelFile(spec).delete()
-        File(modelsDir, "${spec.fileName}.part").delete()
-        updateState(spec) {
-            it.copy(
-                status = DownloadStatus.NOT_INSTALLED,
-                progress = 0f,
-                speedMbps = 0f,
-                downloadedBytes = 0L,
-                totalBytes = 0L,
-                error = null,
-            )
+        val file = getModelFile(spec)
+        if (file.exists() && !file.delete()) {
+            updateState(spec) { it.copy(error = "Model nelze smazat.") }
+            return
         }
+        updateState(spec) { ModelUiState(spec, DownloadStatus.NOT_INSTALLED) }
     }
 
     private fun openFollowingRedirects(urlStr: String, maxRedirects: Int = 8): HttpURLConnection {
         var current = urlStr
         repeat(maxRedirects) {
+            require(URL(current).protocol == "https") { "Nezabezpečené přesměrování." }
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 20_000
                 readTimeout = 60_000
-                setRequestProperty("User-Agent", "KirkifyAndroid/0.1")
+                setRequestProperty("User-Agent", "KirkifyAndroid/0.3.4")
+                setRequestProperty("Accept-Encoding", "identity")
             }
-            val code = conn.responseCode
+            val code = try { conn.responseCode } catch (e: Exception) {
+                conn.disconnect()
+                throw e
+            }
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (loc.isNullOrBlank()) throw IllegalStateException("Prázdné přesměrování ($code)")
-                current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+                current = URL(URL(current), loc).toString()
             } else {
                 return conn
             }

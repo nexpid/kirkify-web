@@ -1,6 +1,7 @@
 package xyz.nexpid.kirkify.data
 
 import android.content.Context
+import xyz.nexpid.kirkify.BuildConfig
 import android.os.StatFs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -217,7 +218,7 @@ class ModelManager(context: Context) {
                 instanceFollowRedirects = false
                 connectTimeout = 20_000
                 readTimeout = 60_000
-                setRequestProperty("User-Agent", "KirkifyAndroid/0.3.4")
+                setRequestProperty("User-Agent", "KirkifyAndroid/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Accept-Encoding", "identity")
             }
             val code = try { conn.responseCode } catch (e: Exception) {

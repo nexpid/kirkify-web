@@ -57,7 +57,9 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val testing = benchmark.running != null
     val busy = studio.isDetecting || studio.isGeneratingPreview || studio.isRenderingImage ||
         studio.isPreparingVideo || video.status == VideoJobStatus.RUNNING
-    val swapReady = models.any { it.spec == ModelSpec.INSWAPPER_128 && it.status == DownloadStatus.INSTALLED }
+    val swapReady = listOf(ModelSpec.INSWAPPER_128, ModelSpec.DET_500M).all { required ->
+        models.any { it.spec == required && it.status == DownloadStatus.INSTALLED }
+    }
 
     Column(
         modifier = Modifier
@@ -85,7 +87,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text("Správce AI modelů", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Pro Turbo stačí tři povinné modely.",
+                            "Pro HD stáhni také GFPGAN.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -135,8 +137,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 )
 
                 Text(
-                    "Test porovná výměnu jednoho obličeje na tomto zařízení. Používá zkušební data bez fotek. " +
-                        "Nezahrnuje detekci, HD ani zpracování videa. Může trvat několik minut.",
+                    "Test porovná výměnu jednoho obličeje na tomto zařízení. Porovná tři přibalené fotky proti FP32 na CPU. NNAPI je jen diagnostické. " +
+                        "Měří samotný INSwapper. Ověření může trvat několik minut a vytvořit místní kopii FP16 (265 MiB).",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (testing) {
@@ -147,16 +149,17 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         onClick = viewModel::startBenchmark,
                         enabled = swapReady && !busy,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (swapReady) "Porovnat rychlost" else "Pro test stáhni INSwapper") }
+                    ) { Text(if (swapReady) "Porovnat rychlost" else "Pro test stáhni INSwapper a detektor") }
                 }
                 benchmark.results.forEach { result ->
                     val time = result.nanos?.let { "%.1f ms".format(it / 1e6) } ?: result.reason
                     Text("${result.backend.label} • $time", style = MaterialTheme.typography.bodySmall)
+                    result.nodes?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
                 benchmark.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 benchmark.fastest?.let { fastest ->
                     Button(
-                        onClick = { viewModel.setAiBackend(fastest.backend) },
+                        onClick = { viewModel.setAiBackend(if (fastest.backend == AiBackend.GPU_FP16) AiBackend.AUTO else fastest.backend) },
                         enabled = !busy && fastest.backend != settings.aiBackend,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -164,7 +167,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         Text("$action ${fastest.backend.label}")
                     }
                 }
-                AiBackend.entries.forEach { backend ->
+                AiBackend.entries.filterNot { it == AiBackend.NNAPI || it == AiBackend.GPU_FP16 }.forEach { backend ->
                     Surface(
                         onClick = { viewModel.setAiBackend(backend) },
                         enabled = !testing && !busy,

@@ -27,17 +27,13 @@ data class AppSettings(
     val colorMatch: Boolean = true,
     val detSize: Int = 640,
     val detThresh: Float = 0.50f,
-    val turboVideo: Boolean = false,
-    val frameStep: Int = 1,
     val videoBitrateMbps: Int = 10,
     val similarityThresh: Float = 0.36f,
 ) {
-    // The video override must never overwrite the user's photo/HD settings.
-    fun forMedia(isVideo: Boolean): AppSettings = when {
-        !isVideo -> copy(turboVideo = false)
-        turboVideo -> copy(useEnhancer = false, detSize = detSize.coerceAtMost(320))
-        else -> this
-    }
+    // Ignore legacy turbo and frame-step preferences, including after an upgrade.
+    fun forMedia(isVideo: Boolean): AppSettings =
+        if (isVideo) copy(detSize = 640, colorMatch = true, maskFeather = maskFeather.coerceIn(0.03f, 0.38f))
+        else this
 }
 
 class SettingsStore(private val context: Context) {
@@ -54,8 +50,6 @@ class SettingsStore(private val context: Context) {
         val COLOR_MATCH = booleanPreferencesKey("color_match")
         val DET_SIZE = intPreferencesKey("det_size")
         val DET_THRESH = floatPreferencesKey("det_thresh")
-        val TURBO_VIDEO = booleanPreferencesKey("turbo_video")
-        val FRAME_STEP = intPreferencesKey("frame_step")
         val BITRATE = intPreferencesKey("video_bitrate_mbps")
         val SIM_THRESH = floatPreferencesKey("similarity_thresh")
     }
@@ -69,7 +63,6 @@ class SettingsStore(private val context: Context) {
             val cachedDynamic = themePrefs.getBoolean("dynamic_color", false)
             return AppSettings(
                 themeMode = cachedTheme,
-                turboVideo = true,
                 dynamicColor = cachedDynamic,
             )
         }
@@ -88,7 +81,7 @@ class SettingsStore(private val context: Context) {
         AppSettings(
             themeMode = runCatching { ThemeMode.valueOf(p[Keys.THEME] ?: "SYSTEM") }.getOrDefault(ThemeMode.SYSTEM),
             dynamicColor = p[Keys.DYNAMIC] ?: false,
-            aiBackend = runCatching { AiBackend.valueOf(p[Keys.AI_BACKEND] ?: "AUTO") }.getOrDefault(AiBackend.AUTO),
+            aiBackend = runCatching { AiBackend.valueOf(p[Keys.AI_BACKEND] ?: "AUTO") }.getOrDefault(AiBackend.AUTO).let { if (it == AiBackend.NNAPI) AiBackend.AUTO else it },
             qualityPreset = runCatching { QualityPreset.valueOf(p[Keys.PRESET] ?: "HD") }.getOrDefault(QualityPreset.HD),
             useEnhancer = p[Keys.USE_ENH] ?: true,
             enhancerBlend = p[Keys.ENH_BLEND] ?: 0.80f,
@@ -96,8 +89,6 @@ class SettingsStore(private val context: Context) {
             colorMatch = p[Keys.COLOR_MATCH] ?: true,
             detSize = p[Keys.DET_SIZE] ?: 640,
             detThresh = p[Keys.DET_THRESH] ?: 0.50f,
-            turboVideo = p[Keys.TURBO_VIDEO] ?: (p[Keys.PRESET] == null),
-            frameStep = p[Keys.FRAME_STEP] ?: 1,
             videoBitrateMbps = p[Keys.BITRATE] ?: 10,
             similarityThresh = p[Keys.SIM_THRESH] ?: 0.36f,
         )
@@ -110,7 +101,7 @@ class SettingsStore(private val context: Context) {
             val current = AppSettings(
                 themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME] ?: "SYSTEM") }.getOrDefault(ThemeMode.SYSTEM),
                 dynamicColor = prefs[Keys.DYNAMIC] ?: false,
-                aiBackend = runCatching { AiBackend.valueOf(prefs[Keys.AI_BACKEND] ?: "AUTO") }.getOrDefault(AiBackend.AUTO),
+                aiBackend = runCatching { AiBackend.valueOf(prefs[Keys.AI_BACKEND] ?: "AUTO") }.getOrDefault(AiBackend.AUTO).let { if (it == AiBackend.NNAPI) AiBackend.AUTO else it },
                 qualityPreset = runCatching { QualityPreset.valueOf(prefs[Keys.PRESET] ?: "HD") }.getOrDefault(QualityPreset.HD),
                 useEnhancer = prefs[Keys.USE_ENH] ?: true,
                 enhancerBlend = prefs[Keys.ENH_BLEND] ?: 0.80f,
@@ -118,8 +109,6 @@ class SettingsStore(private val context: Context) {
                 colorMatch = prefs[Keys.COLOR_MATCH] ?: true,
                 detSize = prefs[Keys.DET_SIZE] ?: 640,
                 detThresh = prefs[Keys.DET_THRESH] ?: 0.50f,
-                turboVideo = prefs[Keys.TURBO_VIDEO] ?: (prefs[Keys.PRESET] == null),
-                frameStep = prefs[Keys.FRAME_STEP] ?: 1,
                 videoBitrateMbps = prefs[Keys.BITRATE] ?: 10,
                 similarityThresh = prefs[Keys.SIM_THRESH] ?: 0.36f,
             )
@@ -134,8 +123,6 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.COLOR_MATCH] = next.colorMatch
             prefs[Keys.DET_SIZE] = next.detSize
             prefs[Keys.DET_THRESH] = next.detThresh
-            prefs[Keys.TURBO_VIDEO] = next.turboVideo
-            prefs[Keys.FRAME_STEP] = next.frameStep
             prefs[Keys.BITRATE] = next.videoBitrateMbps
             prefs[Keys.SIM_THRESH] = next.similarityThresh
         }

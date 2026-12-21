@@ -4,9 +4,6 @@ import android.content.Context
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Rect
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -16,7 +13,9 @@ import android.net.Uri
 import xyz.nexpid.kirkify.engine.AiBackend
 import xyz.nexpid.kirkify.engine.OnnxFaceEngine
 import xyz.nexpid.kirkify.engine.SwapOptions
-import xyz.nexpid.kirkify.engine.VideoInference
+import xyz.nexpid.kirkify.engine.FrameSample
+import xyz.nexpid.kirkify.engine.FrameProfile
+import xyz.nexpid.kirkify.engine.Stage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -48,13 +47,16 @@ data class VideoProgress(
 private data class DecodedFrame(
     val bitmap: Bitmap,
     val ptsUs: Long,
+    val sample: FrameSample,
 )
 
 private data class SwappedFrame(
     val bitmap: Bitmap,
     val ptsUs: Long,
     val facesCount: Int,
-    val timings: String,
+    val sample: FrameSample,
+    val backend: String,
+    val nodes: String,
 )
 
 /**
@@ -84,6 +86,9 @@ object MediaCodecVideoProcessor {
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
+        val csv = File(outputFile.parentFile, outputFile.nameWithoutExtension + ".csv")
+        var writer: java.io.BufferedWriter? = null
+        var completed = false
 
         try {
             extractor.setDataSource(context, inputUri, null)
@@ -119,16 +124,18 @@ object MediaCodecVideoProcessor {
             } else 30f
 
             val (rotW, rotH) = if (rotation == 90 || rotation == 270) rawH to rawW else rawW to rawH
-            val outW = rotW - (rotW % 2)
-            val outH = rotH - (rotH % 2)
+            val outW = rotW
+            val outH = rotH
             require(outW > 0 && outH > 0) { "Neplatné rozměry videa." }
-            val step = options.frameStep.coerceAtLeast(1)
+            require(outW % 2 == 0 && outH % 2 == 0) {
+                "Enkodér YUV420 vyžaduje sudé rozměry. Video nebude oříznuto."
+            }
             val estTotalFrames = if (durationUs > 0) {
-                max(1, ((durationUs / 1_000_000.0 * fps) / step).roundToInt())
+                max(1, ((durationUs / 1_000_000.0 * fps)).roundToInt())
             } else 0
 
             // Bound the detector resolution independently of the encoded video.
-            val videoOptions = options.copy(detSize = options.detSize.coerceAtMost(480))
+            val videoOptions = options.copy(detSize = 640, colorMatch = true)
 
             // Configure HW Decoder
             extractor.selectTrack(videoTrackIdx)
@@ -146,7 +153,7 @@ object MediaCodecVideoProcessor {
             engine.warmUp(
                 backend = backend,
                 needRecognition = needRec,
-                useEnhancer = options.useEnhancer && options.enhancerBlend > 0.01f,
+                useEnhancer = options.useEnhancer && options.enhancerBlend > 0f,
             )
 
             // Configure HW Encoder (H.264)
@@ -156,7 +163,7 @@ object MediaCodecVideoProcessor {
             val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
                 setInteger(MediaFormat.KEY_BIT_RATE, options.videoBitrateMbps.coerceIn(2, 30) * 1_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, max(1, (fps / step).roundToInt()))
+                setInteger(MediaFormat.KEY_FRAME_RATE, max(1, (fps).roundToInt()))
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
             encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -180,7 +187,10 @@ object MediaCodecVideoProcessor {
             var writtenPackets = 0
             var processedFrames = 0
             var facesSwapped = 0
-            var timings = ""
+            writer = csv.bufferedWriter()
+            val profile = FrameProfile(writer)
+            val runtime = engine.runtimeInfo()
+            android.util.Log.i("KirkifyORT", "$runtime • $decName → $encName • ${outW}x$outH")
             val startNs = System.nanoTime()
 
             // Limit the pool on low-memory devices and 4K footage. Two frames still allow
@@ -202,13 +212,10 @@ object MediaCodecVideoProcessor {
                 val decodeJob = launch(Dispatchers.Default) {
                     val decInfo = MediaCodec.BufferInfo()
                     val decScratch = YuvScratch()
-                    val bounds = Rect(0, 0, outW, outH)
-                    val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-                    var oddFrame: Bitmap? = null
                     var inputDone = false
                     var decodeDone = false
-                    var rawFrameIdx = 0
                     var lastActivity = System.nanoTime()
+                    var decodeStart = lastActivity
 
                     try {
                         while (!decodeDone) {
@@ -239,23 +246,24 @@ object MediaCodecVideoProcessor {
                             if (outIdx >= 0) {
                                 val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                                 try {
-                                    if (decInfo.size > 0 && rawFrameIdx++ % step == 0) {
+                                    if (decInfo.size > 0) {
+                                        val sample = FrameSample()
+                                        sample.since(Stage.DECODE, decodeStart)
                                         val pooled = freePool.receive()
+                                        val conversion = System.nanoTime()
                                         val image = checkNotNull(activeDecoder.getOutputImage(outIdx)) {
                                             "Dekodér $decName neposkytl snímek YUV."
                                         }
-                                        val frame = image.use {
+                                        image.use {
                                             val crop = it.cropRect
-                                            val reuse = if (crop.width() == rawW && crop.height() == rawH &&
-                                                (rotW != outW || rotH != outH)) oddFrame else pooled
-                                            YuvUtils.imageToBitmap(it, rotation, reuse, decScratch)
+                                            check(crop.width() == rawW && crop.height() == rawH) {
+                                                "Rozměry dekódovaného snímku se změnily. Video nelze uložit beze změny rozlišení."
+                                            }
+                                            YuvUtils.imageToBitmap(it, rotation, pooled, decScratch)
                                         }
-                                        if (frame !== pooled) {
-                                            // Keep the pipeline bounded even for odd-sized or padded decoder output.
-                                            Canvas(pooled).drawBitmap(frame, null, bounds, scalePaint)
-                                            oddFrame = frame
-                                        }
-                                        aiChannel.send(DecodedFrame(pooled, decInfo.presentationTimeUs))
+                                        sample.since(Stage.CONVERT, conversion)
+                                        aiChannel.send(DecodedFrame(pooled, decInfo.presentationTimeUs, sample))
+                                        decodeStart = System.nanoTime()
                                     }
                                 } finally {
                                     activeDecoder.releaseOutputBuffer(outIdx, false)
@@ -271,8 +279,6 @@ object MediaCodecVideoProcessor {
 
                 // Stage 2: ONNX Face Swap (mutates pooled Bitmap in-place, zero full-frame copy)
                 val aiJob = launch(Dispatchers.Default) {
-                    val inference = VideoInference(videoOptions.turboVideo)
-                    var frames = 0
                     try {
                         for (frame in aiChannel) {
                             currentCoroutineContext().ensureActive()
@@ -282,10 +288,10 @@ object MediaCodecVideoProcessor {
                                 options = videoOptions,
                                 backend = backend,
                                 mutateInPlace = true,
-                                video = inference,
-                                ptsUs = frame.ptsUs,
+                                video = frame.sample,
                             )
-                            encodeChannel.send(SwappedFrame(swapped, frame.ptsUs, count, inference.summary(++frames)))
+                            encodeChannel.send(SwappedFrame(swapped, frame.ptsUs, count, frame.sample,
+                                engine.activeBackendReport, engine.swapNodes))
                         }
                     } finally {
                         encodeChannel.close()
@@ -300,12 +306,15 @@ object MediaCodecVideoProcessor {
                     var lastPtsUs = 0L
                     var lastEmitNs = 0L
                     var lastPreviewNs = 0L
+                    // Video packets can arrive later or in a different order. Attribute mux work by PTS.
+                    val pending = HashMap<Long, SwappedFrame>()
 
                     suspend fun drainEncoder(endOfStream: Boolean) {
                         var lastOutput = System.nanoTime()
                         while (!encodeDone) {
                             currentCoroutineContext().ensureActive()
                             check(System.nanoTime() - lastOutput < CODEC_TIMEOUT_NS) { "Enkodér nedokončil video." }
+                            val pollStart = System.nanoTime()
                             val outIdx = activeEncoder.dequeueOutputBuffer(
                                 encInfo, if (endOfStream) 10_000L else 0L
                             )
@@ -332,6 +341,11 @@ object MediaCodecVideoProcessor {
                                             outBuf.limit(encInfo.offset + encInfo.size)
                                             activeMuxer.writeSampleData(muxerVideoTrack, outBuf, encInfo)
                                             writtenPackets++
+                                            val encoded = checkNotNull(pending.remove(encInfo.presentationTimeUs)) {
+                                                "Enkodér změnil čas snímku."
+                                            }
+                                            encoded.sample.since(Stage.ENCODE, pollStart)
+                                            profile.record(encoded.ptsUs, encoded.facesCount, encoded.sample, encoded.backend, encoded.nodes)
                                         }
                                     } finally {
                                         activeEncoder.releaseOutputBuffer(outIdx, false)
@@ -345,14 +359,16 @@ object MediaCodecVideoProcessor {
                         }
                     }
 
-                    suspend fun nextEncoderBuffer(): Int {
+                    suspend fun nextEncoderBuffer(sample: FrameSample? = null): Int {
                         val start = System.nanoTime()
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             check(!encodeDone && System.nanoTime() - start < CODEC_TIMEOUT_NS) {
                                 "Enkodér nepřijímá další snímky."
                             }
+                            val wait = System.nanoTime()
                             val input = activeEncoder.dequeueInputBuffer(10_000L)
+                            sample?.since(Stage.ENCODE, wait)
                             if (input >= 0) return input
                             drainEncoder(endOfStream = false)
                         }
@@ -362,9 +378,8 @@ object MediaCodecVideoProcessor {
                         currentCoroutineContext().ensureActive()
                         lastPtsUs = frame.ptsUs
                         facesSwapped += frame.facesCount
-                        timings = frame.timings
-
-                        val encInIdx = nextEncoderBuffer()
+                        val encInIdx = nextEncoderBuffer(frame.sample)
+                        val encodeStart = System.nanoTime()
                         val encInBuf = activeEncoder.getInputBuffer(encInIdx)!!
                         val bytesWritten = YuvUtils.bitmapToYuvBuffer(
                             frame.bitmap,
@@ -375,6 +390,8 @@ object MediaCodecVideoProcessor {
                             sliceHeight = encSliceHeight,
                         )
                         activeEncoder.queueInputBuffer(encInIdx, 0, bytesWritten, frame.ptsUs, 0)
+                        frame.sample.since(Stage.ENCODE, encodeStart)
+                        check(pending.put(frame.ptsUs, frame) == null) { "Duplicitní čas snímku." }
                         processedFrames++
 
                         val now = System.nanoTime()
@@ -405,7 +422,7 @@ object MediaCodecVideoProcessor {
                                     encoderName = encName,
                                     decoderName = decName,
                                     aiBackend = engine.activeBackendReport,
-                                    timings = timings,
+                                    timings = profile.summary(false) + "\n" + frame.nodes,
                                 )
                             )
                         }
@@ -422,6 +439,7 @@ object MediaCodecVideoProcessor {
                         eosIdx, 0, 0, lastPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM
                     )
                     drainEncoder(endOfStream = true)
+                    check(pending.isEmpty() && writtenPackets == processedFrames) { "Enkodér vynechal snímky." }
                 }
 
                 decodeJob.join()
@@ -430,6 +448,7 @@ object MediaCodecVideoProcessor {
             }
 
             check(muxerStarted && writtenPackets > 0) { "Enkodér nevytvořil video." }
+            val audioStart = System.nanoTime()
             // Copy original audio track directly without re-encoding
             if (muxerStarted && audioTrackIdx >= 0 && muxerAudioTrack >= 0) {
                 val audioExtractor = MediaExtractor()
@@ -463,9 +482,16 @@ object MediaCodecVideoProcessor {
 
             currentCoroutineContext().ensureActive()
             // Propagate MP4 finalization errors before reporting success.
+            val muxStart = System.nanoTime()
             activeMuxer.stop()
+            val finishNs = System.nanoTime()
             check(outputFile.length() > 0) { "Výstupní soubor je prázdný." }
             val totalElapsed = ((System.nanoTime() - startNs) / 1e9).toFloat().coerceAtLeast(0.01f)
+            val timings = profile.summary(true) +
+                "\nZvuk ${(muxStart - audioStart) / 1_000_000} ms • Uzavření MP4 ${(finishNs - muxStart) / 1_000_000} ms" +
+                "\n${engine.swapNodes}\n$runtime"
+            android.util.Log.i("KirkifyVideo", timings)
+            writer.close()
             val finalProg = VideoProgress(
                 progress = 1f,
                 processedFrames = processedFrames,
@@ -478,6 +504,7 @@ object MediaCodecVideoProcessor {
                 aiBackend = engine.activeBackendReport,
                 timings = timings,
             )
+            completed = true
             onProgress(finalProg)
             finalProg
         } catch (ce: CancellationException) {
@@ -487,6 +514,8 @@ object MediaCodecVideoProcessor {
             outputFile.delete()
             throw t
         } finally {
+            runCatching { writer?.close() }
+            if (!completed) csv.delete()
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { encoder?.stop() }

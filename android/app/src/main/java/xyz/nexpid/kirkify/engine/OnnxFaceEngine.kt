@@ -61,7 +61,7 @@ class OnnxFaceEngine(
     // Detector and recognition run sequentially. Both swap inputs must stay live together.
     private val pasteBuffer = FaceMath.PasteBuffer()
     private val imageInput = DirectFloatInput()
-    private val latentInput = DirectFloatInput()
+    private var pinned: SwapBuffers? = null
     private val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var detCanvasBmp: Bitmap? = null
     private val detOutputs = arrayOfNulls<FloatArray>(9)
@@ -71,7 +71,6 @@ class OnnxFaceEngine(
     private val recPixels = IntArray(112 * 112)
     private val recBlob = FloatArray(3 * 112 * 112)
     private var swapCropBmp: Bitmap? = null
-    private var swapOutBmp: Bitmap? = null
     private val swapPixels = IntArray(128 * 128)
     private val swapBlob = FloatArray(3 * 128 * 128)
     private val swapOutPx = IntArray(128 * 128)
@@ -87,7 +86,11 @@ class OnnxFaceEngine(
     var activeBackendReport: String
         get() = _activeBackend.value
         private set(value) { _activeBackend.value = value }
-    private var frameLogCounter = 0
+    private val profiler = OrtProfile(context.cacheDir)
+    internal val swapNodes get() = profiler.report
+    internal fun runtimeInfo(): String = runCatching {
+        "ORT ${env.version} • ${OrtEnvironment.getAvailableProviders().joinToString()}"
+    }.getOrDefault("Výpis providerů není dostupný")
 
     suspend fun unload() = withContext(Dispatchers.Default) {
         mutex.withLock { unloadLocked() }
@@ -116,9 +119,10 @@ class OnnxFaceEngine(
         val opts = OrtSession.SessionOptions()
         // Enable CPU graph fusions for SCRFD too. Session creation can retry with BASIC_OPT.
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+        val cores = CpuPlan.threads
         opts.setIntraOpNumThreads(cores)
         opts.setInterOpNumThreads(1)
+        opts.addConfigEntry("session.intra_op.allow_spinning", "0")
 
         // Keep the dynamic SCRFD detector on CPU to avoid dynamic-shape shader failures.
         if (dynamicShapes) {
@@ -133,17 +137,16 @@ class OnnxFaceEngine(
             }
             label
         } else when (backend) {
-            AiBackend.AUTO -> tryAttachAccelerator(opts, listOf(AiBackend.GPU, AiBackend.NNAPI, AiBackend.XNNPACK), cores)
-            AiBackend.GPU -> tryAttachAccelerator(opts, listOf(AiBackend.GPU, AiBackend.NNAPI, AiBackend.XNNPACK), cores)
-            AiBackend.QNN -> tryAttachAccelerator(opts, listOf(AiBackend.QNN, AiBackend.GPU, AiBackend.NNAPI, AiBackend.XNNPACK), cores)
-            AiBackend.NNAPI -> tryAttachAccelerator(opts, listOf(AiBackend.NNAPI, AiBackend.GPU, AiBackend.XNNPACK), cores)
+            AiBackend.AUTO -> tryAttachAccelerator(opts, listOf(AiBackend.GPU, AiBackend.XNNPACK), cores)
+            AiBackend.GPU_FP16, AiBackend.GPU -> tryAttachAccelerator(opts, listOf(AiBackend.GPU), cores)
+            AiBackend.QNN -> tryAttachAccelerator(opts, listOf(AiBackend.QNN, AiBackend.GPU, AiBackend.XNNPACK), cores)
+            AiBackend.NNAPI -> tryAttachAccelerator(opts, listOf(AiBackend.XNNPACK), cores)
             AiBackend.XNNPACK -> tryAttachAccelerator(opts, listOf(AiBackend.XNNPACK), cores)
             AiBackend.CPU -> "CPU (${cores}t)"
         }
         // Per ONNX Runtime docs: avoid ORT CPU threadpool spinning & fighting GPU/XNNPACK
         if (chosen.startsWith("XNNPACK") || chosen.startsWith("WebGPU")) {
             opts.setIntraOpNumThreads(1)
-            runCatching { opts.addConfigEntry("session.intra_op.allow_spinning", "0") }
         }
         return opts to chosen
     }
@@ -155,7 +158,7 @@ class OnnxFaceEngine(
     ): String {
         for (candidate in order) {
             when (candidate) {
-                AiBackend.GPU -> {
+                AiBackend.GPU_FP16, AiBackend.GPU -> {
                     val ok = runCatching {
                         opts.addWebGPU(emptyMap())
                     }.onFailure {
@@ -173,7 +176,7 @@ class OnnxFaceEngine(
                 }
                 AiBackend.NNAPI -> {
                     val ok = runCatching {
-                        opts.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
+                        opts.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16, NNAPIFlags.CPU_DISABLED))
                     }.onFailure {
                         Log.w(TAG, "NNAPI (FP16) unavailable: ${it.message}")
                     }.isSuccess
@@ -198,8 +201,12 @@ class OnnxFaceEngine(
     private val sessionOptions = java.util.IdentityHashMap<OrtSession, OrtSession.SessionOptions>()
 
     private fun openSession(file: File, options: OrtSession.SessionOptions): OrtSession {
+        val tracing = (file.name == ModelSpec.INSWAPPER_128.fileName || file == halfFile) && profiler.start(options)
         return try {
-            env.createSession(file.absolutePath, options).also { sessionOptions[it] = options }
+            env.createSession(file.absolutePath, options).also {
+                sessionOptions[it] = options
+                if (tracing) profiler.attach(it)
+            }
         } catch (failure: Throwable) {
             options.close()
             throw failure
@@ -208,6 +215,11 @@ class OnnxFaceEngine(
 
     private fun closeSession(session: OrtSession?) {
         if (session == null) return
+        profiler.finish(session)
+        if (session === swapSession) {
+            pinned?.close()
+            pinned = null
+        }
         runCatching { session.close() }
         runCatching { sessionOptions.remove(session)?.close() }
     }
@@ -239,7 +251,8 @@ class OnnxFaceEngine(
             }
             val fallback = OrtSession.SessionOptions().apply {
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-                setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+                setIntraOpNumThreads(CpuPlan.threads)
+                addConfigEntry("session.intra_op.allow_spinning", "0")
             }
             openSession(file, fallback) to "CPU (fallback)"
         }
@@ -261,7 +274,7 @@ class OnnxFaceEngine(
         if (needRecognition && recSession == null) {
             val f = modelManager.getModelFile(ModelSpec.REC_W600K_R50)
             require(modelManager.isInstalled(ModelSpec.REC_W600K_R50)) { "Chybí rozpoznávací model w600k_r50.onnx. Stáhni modely v záložce Modely." }
-            val (session, label) = createSessionSafe(f, backend, dynamicShapes = false)
+            val (session, label) = createSessionSafe(f, if (backend == AiBackend.GPU_FP16) AiBackend.CPU else backend, dynamicShapes = false)
             recSession = session
             recognitionOnCpu = label.startsWith("CPU")
         }
@@ -270,7 +283,26 @@ class OnnxFaceEngine(
         if (swapSession == null) {
             val f = modelManager.getModelFile(ModelSpec.INSWAPPER_128)
             require(modelManager.isInstalled(ModelSpec.INSWAPPER_128)) { "Chybí swapper model inswapper_128.onnx. Stáhni modely v záložce Modely." }
-            val (s, label) = createSessionSafe(f, backend, dynamicShapes = false)
+            val passed = probePrefs.getStringSet("$probeKey:passed", emptySet()).orEmpty()
+            val halfSession = if (backend == AiBackend.GPU_FP16 && backend.name in passed &&
+                halfFile.length() == Fp16Weights.BYTES
+            ) {
+                try {
+                    val (options, _) = buildSessionOptions(backend, dynamicShapes = false, strict = true)
+                    openSession(halfFile, options) to "WebGPU FP16"
+                } catch (failure: Exception) {
+                    Log.w(TAG, "WebGPU FP16 unavailable, keeping the FP32 model", failure)
+                    null
+                }
+            } else null
+            val fallback = when {
+                backend != AiBackend.GPU_FP16 -> backend
+                "GPU" in passed -> AiBackend.GPU
+                "XNNPACK" in passed -> AiBackend.XNNPACK
+                else -> AiBackend.CPU
+            }
+            val (s, label) = halfSession ?: createSessionSafe(f, fallback, dynamicShapes = false,
+                allowXnnpackFallback = "XNNPACK" in passed)
             swapSession = s
             activeBackendReport = label
         }
@@ -290,7 +322,7 @@ class OnnxFaceEngine(
         // GFPGAN 1.4 FP16 corrupts output channels under XNNPACK on ARM64;
         // try WebGPU/NNAPI when selected (or AUTO), otherwise fall back directly to CPU (skipping XNNPACK).
         val enhBackend = when (backend) {
-            AiBackend.XNNPACK -> AiBackend.CPU
+            AiBackend.XNNPACK, AiBackend.GPU_FP16 -> AiBackend.CPU
             else -> backend
         }
         val (s, label) = createSessionSafe(
@@ -349,46 +381,169 @@ class OnnxFaceEngine(
         return out
     }
 
-    /** Only one large session lives at a time. Never time a fallback as the requested provider. */
+    /** Caller holds the engine mutex. Build reference crops from three local bundled photos. */
+    private fun probeCrops(): List<IntArray> {
+        val det = modelManager.getModelFile(ModelSpec.DET_500M)
+        val temporary = detSession == null
+        if (temporary) detSession = createSessionSafe(det, AiBackend.CPU, dynamicShapes = true).first
+        try {
+            return listOf(0, 5, 7).map { index ->
+                val bitmap = context.assets.open("kirks/kirk_$index.jpg").use {
+                    checkNotNull(android.graphics.BitmapFactory.decodeStream(it))
+                }
+                val face = checkNotNull(runScrfdDetect(bitmap, 640, 0.5f, true).maxByOrNull { it.score })
+                val matrix = FaceMath.estimateSimilarityMatrix(face.kps, FaceMath.INSWAPPER_128)
+                val crop = FaceMath.warpFace(bitmap, matrix, 128, swapCropBmp)
+                swapCropBmp = crop
+                IntArray(128 * 128).also { crop.getPixels(it, 0, 128, 0, 0, 128, 128) }
+            }
+        } finally {
+            if (temporary) {
+                closeSession(detSession)
+                detSession = null
+            }
+        }
+    }
+
+    private val halfFile get() = File(context.cacheDir, "inswapper_fp16.onnx")
+
+    private suspend fun halfCandidate(source: File): File {
+        val target = halfFile
+        if (target.length() == Fp16Weights.BYTES) return target
+        check(android.os.StatFs(context.cacheDir.absolutePath).availableBytes > Fp16Weights.BYTES + 64L * 1024 * 1024) {
+            "Pro kopii FP16 není dost místa."
+        }
+        val tmp = File(context.cacheDir, "inswapper_fp16.part")
+        val job = currentCoroutineContext()
+        try {
+            context.assets.open("models/inswapper_fp16.recipe").use { instructions ->
+                Fp16Weights.convert(source, instructions, tmp) { job.ensureActive() }
+            }
+            job.ensureActive()
+            check(tmp.renameTo(target))
+            return target
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    internal suspend fun discardCandidate() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            halfFile.delete()
+            probePrefs.edit().clear().apply()
+        }
+    }
+
+    private val probePrefs by lazy { context.getSharedPreferences("ort_probe", Context.MODE_PRIVATE) }
+    private val probeKey by lazy {
+        "${android.os.Build.FINGERPRINT}:${env.version}:${xyz.nexpid.kirkify.BuildConfig.VERSION_CODE}:${CpuPlan.threads}"
+    }
+
+    private suspend fun probeLocked(
+        diagnostics: Boolean,
+        onProgress: (BenchmarkState) -> Unit,
+    ): BenchmarkState {
+        val file = modelManager.getModelFile(ModelSpec.INSWAPPER_128)
+        check(modelManager.isInstalled(ModelSpec.INSWAPPER_128)) { "Nejdřív stáhni INSwapper." }
+        val crops = probeCrops()
+        val latent = FaceMath.l2Normalize(FloatArray(512) { (it % 31 - 15).toFloat() })
+        val results = mutableListOf<BackendResult>()
+        val refs = Array(3) { IntArray(128 * 128) }
+        val available = runCatching { OrtEnvironment.getAvailableProviders() }.getOrNull()
+        for (backend in BackendBenchmark.candidates) {
+            if (backend == AiBackend.NNAPI && !diagnostics) continue
+            currentCoroutineContext().ensureActive()
+            onProgress(BenchmarkState(backend, results.toList()))
+            try {
+                val required = when (backend) {
+                    AiBackend.GPU_FP16, AiBackend.GPU -> ai.onnxruntime.OrtProvider.WEBGPU
+                    AiBackend.NNAPI -> ai.onnxruntime.OrtProvider.NNAPI
+                    AiBackend.XNNPACK -> ai.onnxruntime.OrtProvider.XNNPACK
+                    else -> ai.onnxruntime.OrtProvider.CPU
+                }
+                if (available != null && required !in available) error("Nedostupné")
+                val candidate = if (backend == AiBackend.GPU_FP16) halfCandidate(file) else file
+                val (options, _) = buildSessionOptions(backend, dynamicShapes = false, strict = true)
+                swapSession = openSession(candidate, options)
+                val times = LongArray(3)
+                var minSsim = 1.0
+                var minPsnr = Double.POSITIVE_INFINITY
+                for (i in -1..2) {
+                    currentCoroutineContext().ensureActive()
+                    crops[i.coerceAtLeast(0)].copyInto(swapPixels)
+                    val start = System.nanoTime()
+                    runInswapperLocked(latent)
+                    if (i < 0) continue
+                    times[i] = System.nanoTime() - start
+                    if (backend == AiBackend.CPU) swapOutPx.copyInto(refs[i])
+                    val quality = cropQuality(refs[i], swapOutPx)
+                    minSsim = minOf(minSsim, quality.ssim)
+                    minPsnr = minOf(minPsnr, quality.psnr)
+                }
+                val quality = "SSIM %.4f • PSNR %.2f dB".format(minSsim, minPsnr)
+                val reason = when {
+                    minSsim < 0.96 -> "SSIM pod 0,96"
+                    backend != AiBackend.CPU && !profiler.hasProvider(required.name) -> "Akcelerace nepotvrzena"
+                    else -> null
+                }
+                results += BackendResult(backend, if (reason == null) times.sorted()[1] else null,
+                    reason, "$swapNodes\n$quality")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                Log.w(TAG, "Benchmark failed on $backend", failure)
+                if (backend == AiBackend.CPU) error("Referenční test na CPU selhal. Zkontroluj model INSwapper.")
+                results += BackendResult(backend, reason = if (failure.message?.contains("dost místa") == true)
+                    failure.message else "Nedostupné")
+            } finally {
+                closeSession(swapSession)
+                swapSession = null
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (results.none { it.backend == AiBackend.GPU_FP16 && it.nanos != null }) halfFile.delete()
+        val state = BenchmarkState(results = results)
+        val passed = results.filter { it.nanos != null && it.backend != AiBackend.NNAPI }.map { it.backend.name }
+        probePrefs.edit().putString(probeKey, state.fastest?.backend?.name ?: "CPU")
+            .putStringSet("$probeKey:passed", passed.toSet()).apply()
+        onProgress(state)
+        return state
+    }
+
     suspend fun benchmark(onProgress: (BenchmarkState) -> Unit) = withContext(Dispatchers.Default) {
         mutex.withLock {
-            val file = modelManager.getModelFile(ModelSpec.INSWAPPER_128)
-            check(modelManager.isInstalled(ModelSpec.INSWAPPER_128)) { "Nejdřív stáhni INSwapper." }
             unloadLocked()
-            BackendBenchmark.fillTestPattern(swapPixels)
-            val latent = FaceMath.l2Normalize(FloatArray(512) { (it % 31 - 15).toFloat() })
-            val results = mutableListOf<BackendResult>()
-            var reference: IntArray? = null
-            for (backend in BackendBenchmark.candidates) {
-                currentCoroutineContext().ensureActive()
-                onProgress(BenchmarkState(backend, results.toList()))
+            probeLocked(true, onProgress)
+            Unit
+        }
+    }
+
+    /** Do not select GPU on the basis of provider registration alone. */
+    suspend fun videoBackend(requested: AiBackend): AiBackend = withContext(Dispatchers.Default) {
+        if (requested == AiBackend.CPU) return@withContext requested
+        mutex.withLock {
+            if (!probePrefs.contains(probeKey)) {
+                unloadLocked()
+                // If a native driver terminates the process, restart conservatively.
+                @Suppress("ApplySharedPref") // Must persist before invoking a native driver.
+                val recorded = probePrefs.edit().putString(probeKey, "CPU").commit()
+                if (!recorded) return@withLock AiBackend.CPU
                 try {
-                    val (options, _) = buildSessionOptions(backend, dynamicShapes = false, strict = true)
-                    swapSession = openSession(file, options)
-                    val times = LongArray(3)
-                    for (i in -1..2) {
-                        currentCoroutineContext().ensureActive()
-                        val start = System.nanoTime()
-                        runInswapperLocked(latent)
-                        if (i >= 0) times[i] = System.nanoTime() - start
-                        if (reference == null) reference = swapOutPx.copyOf()
-                        check(BackendBenchmark.agrees(reference, swapOutPx)) { "Odlišný výstup" }
+                    probeLocked(false) { state ->
+                        state.running?.let { activeBackendReport = "Ověřuji ${it.label}" }
                     }
-                    results += BackendResult(backend, times.sorted()[1])
                 } catch (cancel: CancellationException) {
+                    probePrefs.edit().remove(probeKey).apply()
                     throw cancel
                 } catch (failure: Exception) {
-                    Log.w(TAG, "Benchmark failed on $backend", failure)
-                    if (backend == AiBackend.CPU) error("Referenční test na CPU selhal. Zkontroluj model INSwapper.")
-                    val reason = if (failure.message == "Odlišný výstup") "Odlišný výstup" else "Nedostupné"
-                    results += BackendResult(backend, reason = reason)
+                    Log.w(TAG, "Use CPU after failed device check", failure)
                 } finally {
-                    closeSession(swapSession)
-                    swapSession = null
+                    activeBackendReport = "Nenahráno"
                 }
             }
-            currentCoroutineContext().ensureActive()
-            onProgress(BenchmarkState(results = results))
+            val passed = probePrefs.getStringSet("$probeKey:passed", emptySet()).orEmpty()
+            if (requested.name in passed) requested
+            else AiBackend.valueOf(probePrefs.getString(probeKey, "CPU") ?: "CPU")
         }
     }
 
@@ -424,13 +579,12 @@ class OnnxFaceEngine(
         backend: AiBackend = AiBackend.AUTO,
         includeThumbnails: Boolean = true,
         identify: Boolean = true,
-        turbo: Boolean = false,
     ): List<DetectedFace> = withContext(Dispatchers.Default) {
         mutex.withLock {
             ensureCoreLocked(backend)
-            var faces = runScrfdDetect(bitmap, detSize, detThresh, trimPadding = turbo)
+            var faces = runScrfdDetect(bitmap, detSize, detThresh)
             // Automatic fallback to standard 640px if non-standard detSize missed all faces
-            if (!turbo && faces.isEmpty() && detSize != 640) {
+            if (faces.isEmpty() && detSize != 640) {
                 faces = runScrfdDetect(bitmap, 640, detThresh)
             }
             if (identify && faces.isNotEmpty()) ensureCoreLocked(backend, needRecognition = true)
@@ -464,25 +618,19 @@ class OnnxFaceEngine(
         options: SwapOptions,
         backend: AiBackend = AiBackend.AUTO,
         mutateInPlace: Boolean = false,
-        video: VideoInference? = null,
-        ptsUs: Long = 0L,
+        video: FrameSample? = null,
         knownFaces: List<DetectedFace>? = null,
     ): Pair<Bitmap, Int> = withContext(Dispatchers.Default) {
         mutex.withLock {
             val needRec = !options.swapAllFaces && options.targetEmbeddings.isNotEmpty()
             ensureCoreLocked(backend, needRecognition = needRec)
-            val t0 = System.nanoTime()
             var rawFaces = knownFaces?.map { RawFace(it.bbox, it.kps, it.score) }
-                ?: runScrfdDetect(bitmap, options.detSize, options.detThresh, video != null || options.turboVideo)
+                ?: runScrfdDetect(bitmap, options.detSize, options.detThresh, video != null, video)
             // Only retry stills without an existing detection result.
-            if (knownFaces == null && rawFaces.isEmpty() && options.detSize != 640 && !options.turboVideo && video == null) {
+            if (knownFaces == null && rawFaces.isEmpty() && options.detSize != 640 && video == null) {
                 rawFaces = runScrfdDetect(bitmap, 640, options.detThresh)
             }
             val tDet = System.nanoTime()
-            if (video != null) video.detectNs += tDet - t0
-            // Do not carry results across cuts, missing faces, or multiple candidates.
-            val cache = video?.cache
-            if (rawFaces.size != 1) cache?.clear()
             if (rawFaces.isEmpty()) return@withLock bitmap to 0
             rawFaces = rawFaces.sortedBy { it.bbox[0] }
 
@@ -499,16 +647,14 @@ class OnnxFaceEngine(
                 }
                 else -> rawFaces
             }
-            if (needRec && video != null) video.identifyNs += System.nanoTime() - tDet
+            if (needRec) video?.since(Stage.IDENTIFY, tDet)
             if (chosen.isEmpty()) {
-                cache?.clear()
                 return@withLock bitmap to 0
             }
-            val singleFaceCache = cache?.takeIf { rawFaces.size == 1 }
 
             ensureCoreLocked(backend, needSwap = true)
             val latent = projectLatentLocked(sourceEmbedding)
-            var enhancer = if (options.useEnhancer && options.enhancerBlend > 0.01f) {
+            var enhancer = if (options.useEnhancer && options.enhancerBlend > 0f) {
                 ensureEnhancerLocked(backend)
             } else null
 
@@ -517,33 +663,20 @@ class OnnxFaceEngine(
             } else {
                 bitmap.copy(Bitmap.Config.ARGB_8888, true)
             }
-            var swapNs = 0L
-            var enhNs = 0L
             for (face in chosen) {
                 val ts0 = System.nanoTime()
                 val swapMat = FaceMath.estimateSimilarityMatrix(face.kps, FaceMath.INSWAPPER_128)
                 val crop128 = FaceMath.warpFace(working, swapMat, 128, reuseBitmap = swapCropBmp)
                 swapCropBmp = crop128
                 crop128.getPixels(swapPixels, 0, 128, 0, 0, 128, 128)
-                val cached = singleFaceCache?.lookup(ptsUs, face.bbox, swapPixels)
-                if (cached != null) {
-                    video.reused++
-                    cached.copyInto(swapOutPx)
-                } else {
-                    runInswapperWithFallbackLocked(latent)
-                    singleFaceCache?.save(ptsUs, face.bbox, swapPixels, swapOutPx)
-                }
+                video?.since(Stage.ALIGN, ts0)
+                runInswapperWithFallbackLocked(latent, video)
+                val blendStart = System.nanoTime()
                 if (options.colorMatch) {
                     FaceMath.matchCropColor(swapOutPx, swapPixels, 128, strength = 0.45f)
                 }
-                if (options.turboVideo) {
-                    val swapped128 = swapOutBmp
-                        ?: createBitmap(128, 128).also { swapOutBmp = it }
-                    FaceMath.pasteVideoCrop(working, swapped128, swapOutPx, swapMat, options.maskFeather)
-                } else {
-                    working = FaceMath.pasteBackSoft(working, swapOutPx, 128, pasteBuffer, swapMat, options.maskFeather)
-                }
-                swapNs += System.nanoTime() - ts0
+                working = FaceMath.pasteBackSoft(working, swapOutPx, 128, pasteBuffer, swapMat, options.maskFeather)
+                video?.since(Stage.BLEND, blendStart)
 
                 if (enhancer != null) {
                     val te0 = System.nanoTime()
@@ -555,19 +688,8 @@ class OnnxFaceEngine(
                     if (restored != null) {
                         working = FaceMath.pasteBackSoft(working, restored, 512, pasteBuffer, enhMat, options.maskFeather)
                     }
-                    enhNs += System.nanoTime() - te0
+                    video?.since(Stage.ENHANCE, te0)
                 }
-            }
-            if (video != null) {
-                video.swapNs += swapNs
-                video.enhanceNs += enhNs
-            }
-            val n = frameLogCounter++
-            if (n < 3 || n % 30 == 0) {
-                Log.i(
-                    TAG,
-                    "Frame #$n (${chosen.size} face, $activeBackendReport): det=${(tDet - t0) / 1_000_000}ms swap=${swapNs / 1_000_000}ms enh=${enhNs / 1_000_000}ms",
-                )
             }
             working to chosen.size
         }
@@ -580,7 +702,9 @@ class OnnxFaceEngine(
         detSize: Int,
         thresh: Float,
         trimPadding: Boolean = false,
+        video: FrameSample? = null,
     ): List<RawFace> {
+        val prepStart = System.nanoTime()
         val session = detSession ?: return emptyList()
         val (newW, newH, inputW, inputH) = detectorSize(bitmap.width, bitmap.height, detSize, trimPadding)
         val scaleX = newW.toFloat() / bitmap.width
@@ -613,9 +737,12 @@ class OnnxFaceEngine(
         val fmc = strides.size
         val numAnchors = 2
 
-        createTypedTensor(session, inputName, inputData, shape).use { tensor ->
+        val tensor = createTypedTensor(session, inputName, inputData, shape)
+        val detectStart = System.nanoTime()
+        video?.add(Stage.CONVERT, detectStart - prepStart)
+        tensor.use {
             session.run(mapOf(inputName to tensor)).use { results ->
-                if (results.size() < fmc * 3) return emptyList()
+                check(results.size() >= fmc * 3) { "Neplatný výstup detektoru." }
                 fun read(index: Int): FloatArray {
                     val out = readOutputAsFloats(results[index] as OnnxTensor, detOutputs[index])
                     detOutputs[index] = out
@@ -664,7 +791,7 @@ class OnnxFaceEngine(
                 }
             }
         }
-        return nms(candidates, 0.4f)
+        return nms(candidates, 0.4f).also { video?.since(Stage.DETECT, detectStart) }
     }
 
     private fun nms(faces: List<RawFace>, iouThresh: Float): List<RawFace> {
@@ -762,13 +889,16 @@ class OnnxFaceEngine(
         return result
     }
 
-    private fun runInswapperWithFallbackLocked(latent512: FloatArray) {
+    private fun runInswapperWithFallbackLocked(latent512: FloatArray, video: FrameSample?) {
         while (true) {
             try {
-                return runInswapperLocked(latent512)
+                return runInswapperLocked(latent512, video)
             } catch (failure: Exception) {
                 if (activeBackendReport.startsWith("CPU")) throw failure
-                val next = if (activeBackendReport.startsWith("XNNPACK")) AiBackend.CPU else AiBackend.XNNPACK
+                val passed = probePrefs.getStringSet("$probeKey:passed", emptySet()).orEmpty()
+                val next = if (!activeBackendReport.startsWith("XNNPACK") && "XNNPACK" in passed) {
+                    AiBackend.XNNPACK
+                } else AiBackend.CPU
                 Log.w(TAG, "INSwapper failed on $activeBackendReport, trying $next", failure)
                 closeSession(swapSession)
                 swapSession = null
@@ -780,7 +910,8 @@ class OnnxFaceEngine(
         }
     }
 
-    private fun runInswapperLocked(latent512: FloatArray) {
+    private fun runInswapperLocked(latent512: FloatArray, video: FrameSample? = null) {
+        val prepare = System.nanoTime()
         val session = checkNotNull(swapSession)
         val size = 128
         val hw = size * size
@@ -792,33 +923,32 @@ class OnnxFaceEngine(
             swapBlob[2 * hw + i] = (p and 0xFF) * inv255
         }
 
-        val inputNames = session.inputNames.toList()
-        val targetName = inputNames.firstOrNull { it.contains("target", ignoreCase = true) } ?: inputNames[0]
-        val sourceName = inputNames.firstOrNull { it.contains("source", ignoreCase = true) } ?: inputNames[1]
-
-        createTypedTensor(session, targetName, swapBlob, longArrayOf(1, 3, 128, 128)).use { tTarget ->
-            createTypedTensor(session, sourceName, latent512, longArrayOf(1, 512), latentInput).use { tSource ->
-                session.run(mapOf(targetName to tTarget, sourceName to tSource)).use { res ->
-                    val outTensor = res[0] as OnnxTensor
-                    // The input was copied to a direct buffer, and inference has completed.
-                    val out = readOutputAsFloats(outTensor, swapBlob)
-                    var nanCount = 0
-                    for (i in 0 until hw) {
-                        val rv = out[i]
-                        val gv = out[hw + i]
-                        val bv = out[2 * hw + i]
-                        if (!rv.isFinite() || !gv.isFinite() || !bv.isFinite()) nanCount++
-                        val r = FaceMath.toByteChannel(rv * 255f)
-                        val g = FaceMath.toByteChannel(gv * 255f)
-                        val b = FaceMath.toByteChannel(bv * 255f)
-                        swapOutPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                    }
-                    if (nanCount > 0) {
-                        throw IllegalStateException("inswapper output corrupted ($nanCount/$hw NaN pixels)")
-                    }
-                }
-            }
+        val buffers = pinned ?: SwapBuffers(env).also { pinned = it }
+        buffers.prepare(swapBlob, latent512)
+        val start = System.nanoTime()
+        video?.add(Stage.ALIGN, start - prepare)
+        try {
+            buffers.infer(session)
+        } finally {
+            video?.since(Stage.SWAP, start)
         }
+        val outputStart = System.nanoTime()
+        buffers.read(swapBlob)
+        var high = 0
+        for (i in 0 until hw) {
+            val rv = swapBlob[i]
+            val gv = swapBlob[hw + i]
+            val bv = swapBlob[2 * hw + i]
+            check(rv.isFinite() && gv.isFinite() && bv.isFinite()) { "INSwapper returned NaN/Inf" }
+            val r = FaceMath.toByteChannel(rv * 255f)
+            val g = FaceMath.toByteChannel(gv * 255f)
+            val b = FaceMath.toByteChannel(bv * 255f)
+            high = maxOf(high, maxOf(r, g, b))
+            swapOutPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        check(high > 1) { "INSwapper returned a black image" }
+        video?.since(Stage.OUTPUT, outputStart)
+        profiler.finish(session)
     }
 
     private fun runEnhancerWithFallbackLocked(session: OrtSession, crop512: Bitmap, blend: Float): IntArray? {
@@ -832,7 +962,7 @@ class OnnxFaceEngine(
         val f = modelManager.getModelFile(ModelSpec.GFPGAN_1_4_FP16)
         val (cpuSess, _) = createSessionSafe(f, AiBackend.CPU, dynamicShapes = false, allowXnnpackFallback = false)
         enhSession = cpuSess
-        return runCatching { runEnhancerLocked(cpuSess, crop512, blend) }.getOrNull()
+        return runEnhancerLocked(cpuSess, crop512, blend)
     }
 
     private fun runEnhancerLocked(session: OrtSession, crop512: Bitmap, blend: Float): IntArray {
@@ -881,7 +1011,7 @@ class OnnxFaceEngine(
                     val sb = outTensor.byteBuffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                     sb.get(outHalfs, 0, 3 * hw)
                     nanCount = EnhancerChannels.unpack(outHalfs, outPx)
-                    if (nanCount > hw / 10) {
+                    if (nanCount > 0) {
                         throw IllegalStateException("gfpgan FP16 output corrupted ($nanCount/$hw pixels)")
                     }
                 } else {
@@ -897,7 +1027,7 @@ class OnnxFaceEngine(
                         val b = FaceMath.toByteChannel((bv.coerceIn(-1f, 1f) + 1f) * 127.5f)
                         outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                     }
-                    if (nanCount > hw / 10) {
+                    if (nanCount > 0) {
                         throw IllegalStateException("gfpgan FP32 output corrupted ($nanCount/$hw pixels)")
                     }
                 }

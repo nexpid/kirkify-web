@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-data class DetectionSettings(val size: Int, val threshold: Float, val turbo: Boolean)
+data class DetectionSettings(val size: Int, val threshold: Float)
 
 data class StudioUiState(
     val mediaUri: Uri? = null,
@@ -171,12 +171,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyQualityPreset(preset: QualityPreset) {
-        val isVideo = studio.value.isVideo
         viewModelScope.launch {
             app.settingsStore.update {
                 it.copy(
                     qualityPreset = preset,
-                    turboVideo = !isVideo && it.turboVideo,
                     useEnhancer = preset.useEnhancer,
                     enhancerBlend = preset.enhancerBlend,
                     maskFeather = preset.maskFeather,
@@ -204,6 +202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (spec == ModelSpec.INSWAPPER_128) _benchmark.value = BenchmarkState()
         photoCache.clear()
         app.faceEngine.unload()
+        if (spec == ModelSpec.INSWAPPER_128) app.faceEngine.discardCandidate()
         if (spec == ModelSpec.REC_W600K_R50) {
             app.sourceFaceRepo.clearEmbeddingCache()
         }
@@ -386,13 +385,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     detThresh = s.detThresh,
                     backend = s.aiBackend,
                     identify = false,
-                    turbo = s.turboVideo,
                 )
                 _studio.update {
                     it.copy(
                         baseBitmap = frame,
                         detectedFaces = faces,
-                        detectionSettings = DetectionSettings(s.detSize, s.detThresh, s.turboVideo),
+                        detectionSettings = DetectionSettings(s.detSize, s.detThresh),
                         frameTimeMs = st.videoScrubMs,
                         previewBitmap = null,
                         selectedTargetFaces = faces.map { f -> f.index }.toSet(),
@@ -436,7 +434,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settings: AppSettings,
     ): Pair<Bitmap, Int> {
         val opts = buildSwapOptions(st, settings)
-        val detection = DetectionSettings(opts.detSize, opts.detThresh, opts.turboVideo)
+        val detection = DetectionSettings(opts.detSize, opts.detThresh)
         val known = st.detectedFaces.takeIf { st.detectionSettings == detection }
         return photoCache.render(
             frame, frame.generationId, opts, settings.aiBackend,
@@ -546,7 +544,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _studio.update { it.copy(isPreparingVideo = true) }
         viewModelScope.launch {
             try {
-                val s = settings.value.forMedia(st.isVideo)
+                val prefs = settings.value.forMedia(st.isVideo)
+                check(!prefs.useEnhancer || prefs.enhancerBlend <= 0f || app.modelManager.isInstalled(ModelSpec.GFPGAN_1_4_FP16)) {
+                    "Stáhni GFPGAN v sekci Modely nebo vypni HD vylepšení."
+                }
+                val s = prefs.copy(aiBackend = app.faceEngine.videoBackend(prefs.aiBackend))
                 val (srcEmb, srcLabel) = app.sourceFaceRepo.resolveSourceEmbedding(
                     st.sourceMode, st.selectedSources, s.aiBackend
                 )
@@ -591,8 +593,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         colorMatch = s.colorMatch,
         detSize = s.detSize,
         detThresh = s.detThresh,
-        turboVideo = s.turboVideo,
-        frameStep = s.frameStep,
         videoBitrateMbps = s.videoBitrateMbps,
         swapAllFaces = st.swapAllFaces,
         selectedFaceIndices = st.selectedTargetFaces,

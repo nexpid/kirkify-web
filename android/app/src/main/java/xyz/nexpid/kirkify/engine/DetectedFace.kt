@@ -25,11 +25,12 @@ data class DetectedFace(
 }
 
 enum class AiBackend(val label: String, val description: String) {
-    AUTO("Auto", "Zkusí postupně Vulkan, NNAPI a XNNPACK"),
+    AUTO("Auto", "Video použije nejrychlejší ověřený výsledek na tomto zařízení."),
+    GPU_FP16("WebGPU FP16", "Pouze ověřený INSwapper pro video."),
     GPU("GPU (Vulkan)", "WebGPU přes Vulkan. Výkon závisí na ovladači GPU."),
-    NNAPI("NNAPI (NPU/GPU FP16)", "Systémové Android Neural Networks API s FP16"),
+    NNAPI("NNAPI (NPU/GPU FP16)", "Jen diagnostika, mimo export videa."),
     XNNPACK("XNNPACK (CPU)", "Optimalizované výpočty na CPU. Vyzkoušej při potížích s GPU."),
-    QNN("QNN (Snapdragon)", "Qualcomm Hexagon NPU (pokud je dostupný)"),
+    QNN("QNN (Snapdragon)", "Pro fotky, video využívá ověřený backend."),
     CPU("CPU (Základní)", "Bez akcelerace (fallback)"),
 }
 
@@ -43,7 +44,7 @@ enum class QualityPreset(
     val detSize: Int,
     val videoBitrateMbps: Int,
 ) {
-    FAST("Rychlá", "Bez enhanceru", false, 0f, 0.14f, true, 320, 6),
+    FAST("Rychlá", "Bez GFPGAN", false, 0f, 0.14f, true, 320, 6),
     HD("HD", "GFPGAN 80%", true, 0.80f, 0.15f, true, 640, 10),
     ULTRA("Ultra HD", "100% + Ostření", true, 1.0f, 0.15f, true, 640, 16),
 }
@@ -55,8 +56,6 @@ data class SwapOptions(
     val colorMatch: Boolean = true,
     val detSize: Int = 640,
     val detThresh: Float = 0.50f,
-    val turboVideo: Boolean = false,
-    val frameStep: Int = 1,
     val videoBitrateMbps: Int = 10,
     val swapAllFaces: Boolean = true,
     val selectedFaceIndices: Set<Int> = emptySet(),

@@ -17,14 +17,35 @@ class BackendBenchmarkTest {
         assertNull(BenchmarkState().fastest)
     }
 
-    @Test fun toleratesRoundingButRejectsCorruptResults() {
-        val pixels = IntArray(128 * 128)
-        BackendBenchmark.fillTestPattern(pixels)
-        assertEquals(0xff000000.toInt(), pixels.first())
-        assertEquals(0xfffefefe.toInt(), pixels.last())
-        assertTrue(BackendBenchmark.agrees(pixels, pixels.map { it + 0x010101 }.toIntArray()))
-        assertFalse(BackendBenchmark.agrees(pixels, IntArray(pixels.size)))
-        assertFalse(BackendBenchmark.agrees(pixels, IntArray(1)))
-        assertFalse(BackendBenchmark.agrees(IntArray(0), IntArray(0)))
+    @Test fun ssimAndPsnrRejectBlackOrCorruptCrops() {
+        val pixels = IntArray(128 * 128) { (it % 250 + 2) * 0x010101 }
+        val identity = cropQuality(pixels, pixels)
+        assertEquals(1.0, identity.ssim, 1e-10)
+        assertTrue(identity.psnr.isInfinite())
+        val rounded = cropQuality(pixels, pixels.map { it + 0x010101 }.toIntArray())
+        assertTrue(rounded.ssim > .96)
+        assertEquals(48.1308, rounded.psnr, .001)
+        assertTrue(cropQuality(pixels, IntArray(pixels.size)).ssim < .96)
+    }
+
+    @Test fun threadLimitAndFallback() {
+        assertEquals(1, CpuPlan.workerCount(1, emptyList()))
+        assertEquals(2, CpuPlan.workerCount(8, emptyList()))
+        assertEquals(4, CpuPlan.workerCount(8, List(8) { 1024L }))
+        assertEquals(3, CpuPlan.workerCount(8, listOf(400,400,400,400,400,900,900,1024)))
+    }
+
+    @Test fun fp16RoundingMatchesTheOfflineConverter() {
+        assertEquals(0x3c00, Fp16Weights.half(1f.toRawBits()))
+        assertEquals(0xbc00, Fp16Weights.half((-1f).toRawBits()))
+        assertEquals(0x3c00, Fp16Weights.half(0x3f801000))
+        assertEquals(0x3c02, Fp16Weights.half(0x3f803000))
+        assertEquals(1, Fp16Weights.half(1))
+        assertEquals(0, Fp16Weights.half(0))
+    }
+
+    @Test fun diagnosticNnapiNeverWins() {
+        val state = BenchmarkState(results = listOf(BackendResult(AiBackend.NNAPI, 1), BackendResult(AiBackend.CPU, 5)))
+        assertEquals(AiBackend.CPU, state.fastest?.backend)
     }
 }

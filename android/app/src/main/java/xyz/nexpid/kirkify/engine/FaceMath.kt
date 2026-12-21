@@ -311,20 +311,6 @@ object FaceMath {
         return out
     }
 
-    /** Feather at 128px, then let Android scale and composite the premultiplied crop. */
-    fun pasteVideoCrop(target: Bitmap, crop: Bitmap, pixels: IntArray, forward: Matrix, feather: Float) {
-        val inverse = Matrix()
-        if (!forward.invert(inverse)) return
-        val size = crop.width
-        val mask = createFeatheredMask(size, feather)
-        for (i in mask.indices) {
-            val alpha = (mask[i] * 255f + 0.5f).toInt()
-            pixels[i] = (pixels[i] and 0xffffff) or (alpha shl 24)
-        }
-        crop.setPixels(pixels, 0, size, 0, 0, size, size)
-        Canvas(target).drawBitmap(crop, inverse, warpPaint)
-    }
-
     /** Adjust the reusable output pixels in place before uploading them to the bitmap. */
     fun matchCropColor(sPx: IntArray, rPx: IntArray, size: Int, strength: Float = 0.5f) {
         val n = size * size

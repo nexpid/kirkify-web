@@ -118,10 +118,18 @@ object MediaRepository {
         return Bitmap.createScaledBitmap(bmp, nw, nh, true)
     }
 
-    fun probeVideo(context: Context, uri: Uri): VideoInfo {
+    private inline fun <T> withVideo(context: Context, uri: Uri, read: (MediaMetadataRetriever) -> T): T {
         val retriever = MediaMetadataRetriever()
-        return try {
+        try {
             retriever.setDataSource(context, uri)
+            return read(retriever)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    fun openVideo(context: Context, uri: Uri): Pair<VideoInfo, Bitmap?> =
+        withVideo(context, uri) { retriever ->
             val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
@@ -130,26 +138,26 @@ object MediaRepository {
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull() ?: 30f
             } else 30f
             val (effW, effH) = if (rot == 90 || rot == 270) h to w else w to h
-            VideoInfo(effW, effH, dur, fps.coerceIn(1f, 120f), rot)
-        } finally {
-            runCatching { retriever.release() }
+            VideoInfo(effW, effH, dur, fps.coerceIn(1f, 120f), rot) to readFrame(retriever, 0)
         }
+
+    fun extractVideoFrame(context: Context, uri: Uri, timeMs: Long): Bitmap? =
+        withVideo(context, uri) { readFrame(it, timeMs) }
+
+    private fun readFrame(retriever: MediaMetadataRetriever, timeMs: Long): Bitmap? {
+        val maxDim = 1280
+        val timeUs = timeMs * 1000L
+        val option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+        val scaled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            runCatching { retriever.getScaledFrameAtTime(timeUs, option, maxDim, maxDim) }.getOrNull()
+        } else null
+        val raw = scaled ?: retriever.getFrameAtTime(timeUs, option)
+            ?: retriever.getFrameAtTime(0L) ?: return null
+        val frame = scaleDownIfNeeded(raw, maxDim)
+        return if (frame.config == Bitmap.Config.ARGB_8888) frame else frame.copy(Bitmap.Config.ARGB_8888, false)
     }
 
-    fun extractVideoFrame(context: Context, uri: Uri, timeMs: Long, maxDim: Int = 1280): Bitmap? {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(context, uri)
-            val raw = retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.getFrameAtTime(0L)
-                ?: return null
-            scaleDownIfNeeded(raw.copy(Bitmap.Config.ARGB_8888, false), maxDim)
-        } finally {
-            runCatching { retriever.release() }
-        }
-    }
-
-    suspend fun saveBitmapToGallery(context: Context, bitmap: Bitmap, baseName: String): Uri =
+    suspend fun savePngToGallery(context: Context, png: File, baseName: String): Uri =
         withContext(Dispatchers.IO) {
             val fileName = "${baseName.substringBeforeLast(".")}_kirkified_${System.currentTimeMillis()}.png"
             val values = ContentValues().apply {
@@ -163,7 +171,7 @@ object MediaRepository {
             val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("Nepodařilo se vytvořit záznam v Galerii.")
             context.contentResolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                png.inputStream().use { it.copyTo(out, 128 * 1024) }
             } ?: error("Nelze zapsat obrázek do Galerie.")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
@@ -187,7 +195,7 @@ object MediaRepository {
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("Nepodařilo se vytvořit video v Galerii.")
             context.contentResolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(videoFile).use { input -> input.copyTo(out) }
+                FileInputStream(videoFile).use { input -> input.copyTo(out, 128 * 1024) }
             } ?: error("Nelze zapsat video do Galerie.")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
@@ -200,7 +208,9 @@ object MediaRepository {
     fun writeBitmapToCache(context: Context, bitmap: Bitmap, name: String = "preview.png"): File {
         val dir = File(context.cacheDir, "outputs").apply { mkdirs() }
         val file = File(dir, name)
-        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        file.outputStream().buffered(128 * 1024).use {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Uložení PNG selhalo." }
+        }
         return file
     }
 

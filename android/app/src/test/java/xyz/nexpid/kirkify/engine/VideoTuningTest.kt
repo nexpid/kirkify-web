@@ -23,15 +23,6 @@ class VideoTuningTest {
         assertEquals(4, input.fill(FloatArray(4)).remaining())
     }
 
-    @Test fun mediaTekDetection() {
-        assertTrue(isMediaTek("MediaTek", "unknown", "unknown"))
-        assertTrue(isMediaTek("", "Dimensity 9500s", ""))
-        assertTrue(isMediaTek("", "MT6991", ""))
-        assertTrue(isMediaTek("", "", "mt6895"))
-        assertFalse(isMediaTek("Qualcomm", "SM8650", "qcom"))
-        assertFalse(isMediaTek("", "", ""))
-    }
-
     @Test fun turboLeavesPhotosAndTimingAlone() {
         val prefs = AppSettings(turboVideo = true)
         val video = prefs.forMedia(true)

@@ -2,13 +2,14 @@ package xyz.nexpid.kirkify.data
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import xyz.nexpid.kirkify.engine.AiBackend
 import xyz.nexpid.kirkify.engine.DetectedFace
 import xyz.nexpid.kirkify.engine.FaceMath
 import xyz.nexpid.kirkify.engine.OnnxFaceEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,6 +46,8 @@ class SourceFaceRepository(
     private val embCacheFile = File(facesDir, "embeddings_cache_v1.json")
     private val hdKirkIds = setOf("kirk_0", "kirk_3", "kirk_5", "kirk_7")
     private val embeddingCache = mutableMapOf<String, List<DetectedFace>>()
+    private val sourceLock = Mutex()
+    private var dirty = false
     private var diskEmbeddingsLoaded = false
 
     private fun loadDiskEmbeddingsIfNeeded() {
@@ -95,17 +98,20 @@ class SourceFaceRepository(
                 if (arr.length() > 0) root.put(id, arr)
             }
             embCacheFile.writeText(root.toString())
+            dirty = false
         }
     }
 
-    fun clearEmbeddingCache() {
-        embeddingCache.clear()
-        runCatching { embCacheFile.delete() }
+    suspend fun clearEmbeddingCache() = withContext(Dispatchers.IO) {
+        sourceLock.withLock {
+            embeddingCache.clear()
+            dirty = false
+            runCatching { embCacheFile.delete() }
+        }
     }
 
-    fun listAll(): Pair<List<SourceFaceItem>, List<SourceFaceItem>> {
-        val customs = loadCustomItems()
-        val builtins = (context.assets.list("kirks") ?: emptyArray())
+    private val builtins by lazy {
+        (context.assets.list("kirks") ?: emptyArray())
             .filter { it.endsWith(".jpg", true) || it.endsWith(".png", true) }
             .sorted()
             .map { fileName ->
@@ -118,8 +124,10 @@ class SourceFaceRepository(
                     assetPath = "kirks/$fileName",
                 )
             }
-        return customs to builtins
     }
+
+    suspend fun listAll(): Pair<List<SourceFaceItem>, List<SourceFaceItem>> =
+        sourceLock.withLock { loadCustomItems() to builtins }
 
     private fun loadCustomItems(): List<SourceFaceItem> {
         if (!metaFile.exists()) return emptyList()
@@ -159,7 +167,9 @@ class SourceFaceRepository(
         metaFile.writeText(arr.toString())
     }
 
-    suspend fun addCustomFromUri(uri: Uri, name: String? = null): SourceFaceItem = withContext(Dispatchers.IO) {
+    private val importDispatcher = Dispatchers.IO.limitedParallelism(2)
+
+    suspend fun addCustomFromUri(uri: Uri, name: String? = null): SourceFaceItem = withContext(importDispatcher) {
         val id = "custom_${UUID.randomUUID().toString().take(8)}"
         val bmp = MediaRepository.decodeBitmapFromUri(context, uri, maxDim = 1280)
             ?: error("Nepodařilo se načíst vybraný obrázek.")
@@ -167,54 +177,76 @@ class SourceFaceRepository(
         dest.outputStream().use { out ->
             bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
         }
-        val item = SourceFaceItem(
-            id = id,
-            name = name?.takeIf { it.isNotBlank() } ?: "Vlastní ${loadCustomItems().size + 1}",
-            isBuiltin = false,
-            isHd = true,
-            filePath = dest.absolutePath,
-        )
-        val updated = listOf(item) + loadCustomItems()
-        saveCustomItems(updated)
-        item
+        sourceLock.withLock {
+            val customs = loadCustomItems()
+            val item = SourceFaceItem(
+                id = id,
+                name = name?.takeIf { it.isNotBlank() } ?: "Vlastní ${customs.size + 1}",
+                isBuiltin = false,
+                isHd = true,
+                filePath = dest.absolutePath,
+            )
+            saveCustomItems(listOf(item) + customs)
+            item
+        }
     }
 
-    fun deleteCustom(id: String) {
-        val items = loadCustomItems()
-        val target = items.firstOrNull { it.id == id } ?: return
-        target.filePath?.let { File(it).delete() }
-        embeddingCache.remove(id)
-        persistDiskEmbeddings()
-        saveCustomItems(items.filterNot { it.id == id })
+    suspend fun deleteCustom(id: String) = withContext(Dispatchers.IO) {
+        sourceLock.withLock {
+            val items = loadCustomItems()
+            val target = items.firstOrNull { it.id == id } ?: return@withLock
+            target.filePath?.let { File(it).delete() }
+            ThumbnailCache.remove(id)
+            loadDiskEmbeddingsIfNeeded()
+            embeddingCache.remove(id)
+            persistDiskEmbeddings()
+            saveCustomItems(items.filterNot { it.id == id })
+        }
     }
 
     suspend fun loadBitmap(item: SourceFaceItem, maxDim: Int = 1024): Bitmap = withContext(Dispatchers.IO) {
-        val raw = when {
-            item.assetPath != null -> context.assets.open(item.assetPath).use { BitmapFactory.decodeStream(it) }
-            item.filePath != null -> BitmapFactory.decodeFile(item.filePath)
-            else -> null
-        } ?: error("Nelze načíst zdrojový obrázek ${item.name}.")
-        MediaRepository.scaleDownIfNeeded(raw, maxDim)
+        decodeSource(context, item, maxDim) ?: error("Nelze načíst zdrojový obrázek ${item.name}.")
     }
 
     suspend fun detectFacesInSource(
         item: SourceFaceItem,
-        backend: AiBackend = AiBackend.AUTO,
-    ): Pair<Bitmap, List<DetectedFace>> {
-        val bmp = loadBitmap(item, maxDim = 1024)
-        val faces = engine.detectFaces(bmp, detSize = 640, detThresh = 0.45f, backend = backend)
-        embeddingCache[item.id] = faces
-        return bmp to faces
+        backend: AiBackend,
+    ): Pair<Bitmap, List<DetectedFace>> = withContext(Dispatchers.IO) {
+        sourceLock.withLock {
+            val bmp = loadBitmap(item)
+            loadDiskEmbeddingsIfNeeded()
+            val faces = engine.detectFaces(
+                bmp,
+                detSize = 640,
+                detThresh = 0.45f,
+                backend = backend,
+                includeThumbnails = false,
+            )
+            embeddingCache[item.id] = faces
+            persistDiskEmbeddings()
+            bmp to faces
+        }
     }
 
     suspend fun resolveSourceEmbedding(
         mode: SourceMode,
         selections: List<SelectedSourceRef>,
         backend: AiBackend = AiBackend.AUTO,
-    ): Pair<FloatArray, String> {
-        val (customs, builtins) = listAll()
-        val allById = (customs + builtins).associateBy { it.id }
+    ): Pair<FloatArray, String> = withContext(Dispatchers.IO) {
+        sourceLock.withLock {
+            loadDiskEmbeddingsIfNeeded()
+            val effective = if (mode == SourceMode.SELECTED && selections.isEmpty()) SourceMode.HD_KIRK else mode
+            val result = resolveLocked(effective, selections, backend)
+            if (dirty) persistDiskEmbeddings()
+            result
+        }
+    }
 
+    private suspend fun resolveLocked(
+        mode: SourceMode,
+        selections: List<SelectedSourceRef>,
+        backend: AiBackend,
+    ): Pair<FloatArray, String> {
         return when (mode) {
             SourceMode.RANDOM_KIRK -> {
                 val shuffled = builtins.shuffled(Random(System.currentTimeMillis()))
@@ -234,9 +266,7 @@ class SourceFaceRepository(
                 FaceMath.averageEmbeddings(collected) to "HD Kirk (${collected.size} fotek)"
             }
             SourceMode.SELECTED -> {
-                if (selections.isEmpty()) {
-                    return resolveSourceEmbedding(SourceMode.HD_KIRK, emptyList(), backend)
-                }
+                val allById = (loadCustomItems() + builtins).associateBy { it.id }
                 val collected = mutableListOf<FloatArray>()
                 val labels = mutableListOf<String>()
                 for (ref in selections) {
@@ -257,7 +287,6 @@ class SourceFaceRepository(
     }
 
     private suspend fun getOrDetectFaces(item: SourceFaceItem, backend: AiBackend): List<DetectedFace> {
-        loadDiskEmbeddingsIfNeeded()
         embeddingCache[item.id]?.let { return it }
         val bmp = loadBitmap(item, maxDim = 960)
         val faces = engine.detectFaces(
@@ -268,7 +297,7 @@ class SourceFaceRepository(
             includeThumbnails = false,
         )
         embeddingCache[item.id] = faces
-        withContext(Dispatchers.IO) { persistDiskEmbeddings() }
+        dirty = true
         return faces
     }
 }

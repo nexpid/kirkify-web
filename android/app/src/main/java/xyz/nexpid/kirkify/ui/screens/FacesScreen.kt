@@ -1,7 +1,5 @@
 package xyz.nexpid.kirkify.ui.screens
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,26 +42,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import xyz.nexpid.kirkify.data.MediaRepository
 import xyz.nexpid.kirkify.data.SourceFaceItem
-import xyz.nexpid.kirkify.data.ThumbnailCache
 import xyz.nexpid.kirkify.ui.MainViewModel
 import xyz.nexpid.kirkify.ui.components.FaceOverlayImage
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import xyz.nexpid.kirkify.ui.components.sourceThumbnail
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -219,21 +211,7 @@ private fun SourceLibraryCard(
     onClick: () -> Unit,
     onDelete: (() -> Unit)?,
 ) {
-    val ctx = LocalContext.current
-    val cacheKey = "lib_${item.id}"
-    val cached = remember(cacheKey) { ThumbnailCache.get(cacheKey) }
-    val bmp by produceState<Bitmap?>(initialValue = cached, key1 = cacheKey) {
-        if (value != null) return@produceState
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                when {
-                    item.assetPath != null -> ctx.assets.open(item.assetPath).use { BitmapFactory.decodeStream(it) }
-                    item.filePath != null -> BitmapFactory.decodeFile(item.filePath)
-                    else -> null
-                }?.let { MediaRepository.scaleDownIfNeeded(it, 360) }
-            }.getOrNull()?.also { ThumbnailCache.put(cacheKey, it) }
-        }
-    }
+    val bmp by sourceThumbnail(item)
 
     Card(
         onClick = onClick,

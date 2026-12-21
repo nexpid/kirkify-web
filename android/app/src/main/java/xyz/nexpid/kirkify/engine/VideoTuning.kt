@@ -6,15 +6,6 @@ import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal fun isMediaTek(socMaker: String, soc: String, hardware: String): Boolean {
-    return listOf(socMaker, soc, hardware).any {
-        it.contains("mediatek", ignoreCase = true) ||
-            it.contains("dimensity", ignoreCase = true) ||
-            it.startsWith("mt6", ignoreCase = true) ||
-            it.startsWith("mt8", ignoreCase = true)
-    }
-}
-
 /** SCRFD's three feature grids need multiples of 32. Keep the image at the origin. */
 internal data class DetectorSize(val width: Int, val height: Int, val inputW: Int, val inputH: Int)
 

@@ -23,7 +23,9 @@ import xyz.nexpid.kirkify.service.VideoJobState
 import xyz.nexpid.kirkify.service.VideoJobStatus
 import xyz.nexpid.kirkify.service.VideoProcessingService
 import xyz.nexpid.kirkify.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +35,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+data class DetectionSettings(val size: Int, val threshold: Float, val turbo: Boolean)
 
 data class StudioUiState(
     val mediaUri: Uri? = null,
@@ -45,6 +49,9 @@ data class StudioUiState(
     val showingPreview: Boolean = false,
     val previewMeta: String = "",
     val detectedFaces: List<DetectedFace> = emptyList(),
+    val detectionSettings: DetectionSettings? = null,
+    val frameTimeMs: Long = 0L,
+    val isPreparingVideo: Boolean = false,
     val swapAllFaces: Boolean = true,
     val selectedTargetFaces: Set<Int> = emptySet(),
     val isDetecting: Boolean = false,
@@ -77,6 +84,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val modelStates: StateFlow<List<ModelUiState>> = app.modelManager.states
     val videoJobState: StateFlow<VideoJobState> = VideoJobBus.state
+
+    private val photoCache = PhotoRenderCache<Bitmap>()
+    private var mediaJob: Job? = null
+    private var detectionJob: Job? = null
+    private var previewJob: Job? = null
+    private var inspectorJob: Job? = null
 
     private val _studio = MutableStateFlow(StudioUiState())
     val studio: StateFlow<StudioUiState> = _studio.asStateFlow()
@@ -122,6 +135,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAiBackend(backend: AiBackend) {
         viewModelScope.launch {
+            photoCache.clear()
             app.settingsStore.update { it.copy(aiBackend = backend) }
             if (VideoJobBus.state.value.status != VideoJobStatus.RUNNING) {
                 app.faceEngine.unload()
@@ -157,6 +171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadRecommendedModels() = app.modelManager.downloadRecommended()
     fun cancelModelDownload(spec: ModelSpec) = app.modelManager.cancelDownload(spec)
     fun deleteModel(spec: ModelSpec) = viewModelScope.launch {
+        photoCache.clear()
         app.faceEngine.unload()
         if (spec == ModelSpec.REC_W600K_R50) {
             app.sourceFaceRepo.clearEmbeddingCache()
@@ -197,7 +212,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteCustomSource(id: String) {
+    fun deleteCustomSource(id: String) = viewModelScope.launch {
         app.sourceFaceRepo.deleteCustom(id)
         _studio.update { st ->
             st.copy(selectedSources = st.selectedSources.filterNot { it.sourceId == id })
@@ -206,11 +221,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSourceInspector(item: SourceFaceItem) {
+        inspectorJob?.cancel()
         _inspector.value = SourceInspectorState(item = item, isLoading = true)
-        viewModelScope.launch {
+        inspectorJob = viewModelScope.launch {
             try {
-                val bmp = app.sourceFaceRepo.loadBitmap(item, maxDim = 960)
                 if (!app.modelManager.requiredModelsReady()) {
+                    val bmp = app.sourceFaceRepo.loadBitmap(item, maxDim = 960)
                     _inspector.value = SourceInspectorState(
                         item = item,
                         bitmap = bmp,
@@ -219,13 +235,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     return@launch
                 }
-                val (_, faces) = app.sourceFaceRepo.detectFacesInSource(item, settings.value.aiBackend)
+                val (bmp, faces) = app.sourceFaceRepo.detectFacesInSource(item, settings.value.aiBackend)
                 _inspector.value = SourceInspectorState(
                     item = item,
                     bitmap = bmp,
                     faces = faces,
                     isLoading = false,
                 )
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (t: Throwable) {
                 _inspector.value = SourceInspectorState(
                     item = item,
@@ -237,58 +255,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeSourceInspector() {
+        inspectorJob?.cancel()
         _inspector.value = null
     }
 
     // ==================== Target Media & Studio ====================
 
+    private fun cancelMediaWork() {
+        mediaJob?.cancel()
+        detectionJob?.cancel()
+        previewJob?.cancel()
+        photoCache.clear()
+        _studio.update { it.copy(isDetecting = false, isGeneratingPreview = false) }
+    }
+
     fun loadTargetMedia(uri: Uri) {
-        viewModelScope.launch {
+        cancelMediaWork()
+        mediaJob = viewModelScope.launch {
             try {
                 val ctx = getApplication<Application>()
-                val name = MediaRepository.getDisplayName(ctx, uri)
-                val isVideo = MediaRepository.isVideoUri(ctx, uri)
-                if (isVideo) {
-                    val info = withContext(Dispatchers.IO) { MediaRepository.probeVideo(ctx, uri) }
-                    val frame = withContext(Dispatchers.IO) { MediaRepository.extractVideoFrame(ctx, uri, 0L) }
-                    _studio.value = _studio.value.copy(
+                val (name, info, frame) = withContext(Dispatchers.IO) {
+                    val displayName = MediaRepository.getDisplayName(ctx, uri)
+                    if (MediaRepository.isVideoUri(ctx, uri)) {
+                        val (video, first) = MediaRepository.openVideo(ctx, uri)
+                        Triple(displayName, video, first)
+                    } else {
+                        val image = MediaRepository.decodeBitmapFromUri(ctx, uri, maxDim = 1600)
+                            ?: error("Obrázek se nepodařilo načíst.")
+                        Triple(displayName, null, image)
+                    }
+                }
+                detectionJob?.cancel()
+                previewJob?.cancel()
+                _studio.update {
+                    StudioUiState(
                         mediaUri = uri,
                         mediaName = name,
-                        isVideo = true,
+                        isVideo = info != null,
                         videoInfo = info,
-                        videoScrubMs = 0L,
                         baseBitmap = frame,
-                        previewBitmap = null,
-                        showingPreview = false,
-                        detectedFaces = emptyList(),
-                        selectedTargetFaces = emptySet(),
-                        outputImageBitmap = null,
-                        outputImageFile = null,
-                        error = null,
-                    )
-                } else {
-                    val bmp = withContext(Dispatchers.IO) {
-                        MediaRepository.decodeBitmapFromUri(ctx, uri, maxDim = 1600)
-                    } ?: error("Obrázek se nepodařilo načíst.")
-                    _studio.value = _studio.value.copy(
-                        mediaUri = uri,
-                        mediaName = name,
-                        isVideo = false,
-                        videoInfo = null,
-                        videoScrubMs = 0L,
-                        baseBitmap = bmp,
-                        previewBitmap = null,
-                        showingPreview = false,
-                        detectedFaces = emptyList(),
-                        selectedTargetFaces = emptySet(),
-                        outputImageBitmap = null,
-                        outputImageFile = null,
-                        error = null,
+                        sourceMode = it.sourceMode,
+                        selectedSources = it.selectedSources,
+                        swapAllFaces = it.swapAllFaces,
                     )
                 }
-                if (app.modelManager.requiredModelsReady()) {
-                    detectTargetFaces()
-                }
+                if (app.modelManager.requiredModelsReady()) detectTargetFaces()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (t: Throwable) {
                 _studio.update { it.copy(error = t.message ?: "Soubor nelze načíst.") }
             }
@@ -296,7 +309,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearTargetMedia() {
-        VideoJobBus.reset()
+        cancelMediaWork()
+        if (videoJobState.value.status != VideoJobStatus.RUNNING) VideoJobBus.reset()
         _studio.update {
             StudioUiState(
                 sourceMode = it.sourceMode,
@@ -316,11 +330,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _studio.update { it.copy(error = "Nejprve stáhni povinné AI modely v záložce HW & Modely.") }
             return
         }
-        viewModelScope.launch {
-            _studio.update { it.copy(isDetecting = true, showingPreview = false, error = null) }
+        detectionJob?.cancel()
+        previewJob?.cancel()
+        photoCache.clear()
+        detectionJob = viewModelScope.launch {
+            _studio.update { it.copy(isDetecting = true, isGeneratingPreview = false, showingPreview = false, error = null) }
             try {
                 val ctx = getApplication<Application>()
-                val frame = if (st.isVideo) {
+                val frame = if (st.baseBitmap != null && st.frameTimeMs == st.videoScrubMs) {
+                    st.baseBitmap
+                } else if (st.isVideo) {
                     withContext(Dispatchers.IO) {
                         MediaRepository.extractVideoFrame(ctx, uri, st.videoScrubMs)
                     } ?: error("Nelze načíst snímek z videa.")
@@ -335,15 +354,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     detSize = s.detSize,
                     detThresh = s.detThresh,
                     backend = s.aiBackend,
+                    identify = false,
+                    turbo = s.turboVideo,
                 )
                 _studio.update {
                     it.copy(
                         baseBitmap = frame,
                         detectedFaces = faces,
+                        detectionSettings = DetectionSettings(s.detSize, s.detThresh, s.turboVideo),
+                        frameTimeMs = st.videoScrubMs,
+                        previewBitmap = null,
                         selectedTargetFaces = faces.map { f -> f.index }.toSet(),
                         isDetecting = false,
                     )
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (t: Throwable) {
                 android.util.Log.e("KirkifyORT", "detectTargetFaces failed", t)
                 _studio.update { it.copy(isDetecting = false, error = t.message ?: "Detekce selhala.") }
@@ -372,6 +398,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _studio.update { it.copy(showingPreview = false) }
     }
 
+    private suspend fun renderPhoto(
+        st: StudioUiState,
+        frame: Bitmap,
+        source: FloatArray,
+        settings: AppSettings,
+    ): Pair<Bitmap, Int> {
+        val opts = buildSwapOptions(st, settings)
+        val detection = DetectionSettings(opts.detSize, opts.detThresh, opts.turboVideo)
+        val known = st.detectedFaces.takeIf { st.detectionSettings == detection }
+        return photoCache.render(
+            frame, frame.generationId, opts, settings.aiBackend,
+            opts.useEnhancer && app.modelManager.isInstalled(ModelSpec.GFPGAN_1_4_FP16), source,
+        ) {
+            app.faceEngine.swapFaces(frame, source, opts, settings.aiBackend, knownFaces = known)
+        }
+    }
+
     fun runPreviewSwap() {
         val st = _studio.value
         val frame = st.baseBitmap ?: return
@@ -379,7 +422,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _studio.update { it.copy(error = "Nejprve stáhni povinné AI modely.") }
             return
         }
-        viewModelScope.launch {
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
             _studio.update { it.copy(isGeneratingPreview = true, error = null) }
             try {
                 val s = settings.value.forMedia(st.isVideo)
@@ -387,8 +431,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val (srcEmb, srcLabel) = app.sourceFaceRepo.resolveSourceEmbedding(
                     st.sourceMode, st.selectedSources, s.aiBackend
                 )
-                val opts = buildSwapOptions(st, s)
-                val (swapped, count) = app.faceEngine.swapFaces(frame, srcEmb, opts, s.aiBackend)
+                val (swapped, count) = renderPhoto(st, frame, srcEmb, s)
                 val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L)
                 _studio.update {
                     it.copy(
@@ -398,6 +441,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isGeneratingPreview = false,
                     )
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (t: Throwable) {
                 android.util.Log.e("KirkifyORT", "runPreviewSwap failed", t)
                 _studio.update { it.copy(isGeneratingPreview = false, error = t.message ?: "Preview selhal.") }
@@ -412,6 +457,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _studio.update { it.copy(error = "Nejprve stáhni povinné AI modely.") }
             return
         }
+        if (st.isRenderingImage || st.isPreparingVideo || st.isDetecting || st.isGeneratingPreview) return
         if (st.isVideo) {
             startVideoRender(uri, st)
         } else {
@@ -429,13 +475,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val (srcEmb, srcLabel) = app.sourceFaceRepo.resolveSourceEmbedding(
                     st.sourceMode, st.selectedSources, s.aiBackend
                 )
-                val opts = buildSwapOptions(st, s)
-                val (swapped, count) = app.faceEngine.swapFaces(frame, srcEmb, opts, s.aiBackend)
+                val (swapped, count) = renderPhoto(st, frame, srcEmb, s)
                 val cacheFile = withContext(Dispatchers.IO) {
                     MediaRepository.writeBitmapToCache(ctx, swapped, "kirkify_${System.currentTimeMillis()}.png")
                 }
-                MediaRepository.saveBitmapToGallery(ctx, swapped, st.mediaName)
+                MediaRepository.savePngToGallery(ctx, cacheFile, st.mediaName)
                 _studio.update {
+                    if (it.baseBitmap !== frame) return@update it
                     it.copy(
                         outputImageBitmap = swapped,
                         outputImageFile = cacheFile,
@@ -450,6 +496,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startVideoRender(uri: Uri, st: StudioUiState) {
+        _studio.update { it.copy(isPreparingVideo = true) }
         viewModelScope.launch {
             try {
                 val s = settings.value.forMedia(st.isVideo)
@@ -457,9 +504,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     st.sourceMode, st.selectedSources, s.aiBackend
                 )
                 val targetEmbeddings = if (!st.swapAllFaces && st.selectedTargetFaces.isNotEmpty()) {
-                    st.detectedFaces
-                        .filter { it.index in st.selectedTargetFaces && it.embedding != null }
-                        .mapNotNull { it.embedding }
+                    val selected = st.detectedFaces.filter { it.index in st.selectedTargetFaces }
+                    check(selected.isNotEmpty()) { "Vyber cílový obličej." }
+                    app.faceEngine.identifyTargets(checkNotNull(st.baseBitmap), selected, s.aiBackend)
                 } else emptyList()
 
                 val opts = buildSwapOptions(st, s).copy(targetEmbeddings = targetEmbeddings)
@@ -476,6 +523,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } catch (t: Throwable) {
                 _studio.update { it.copy(error = t.message ?: "Nelze spustit render videa.") }
+            } finally {
+                _studio.update { it.copy(isPreparingVideo = false) }
             }
         }
     }

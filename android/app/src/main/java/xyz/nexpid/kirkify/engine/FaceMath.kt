@@ -119,9 +119,15 @@ object FaceMath {
     }
 
     private val maskCache = ConcurrentHashMap<Long, FloatArray>()
-    private val warpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private val pasteCropBuf = ThreadLocal<IntArray>()
-    private val pasteRoiBuf = ThreadLocal<IntArray>()
+    private val warpPaint by lazy { Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG) }
+    /** Reused under the engine mutex, even when coroutines move between worker threads. */
+    class PasteBuffer {
+        private var region = IntArray(0)
+        fun acquire(count: Int): IntArray {
+            if (region.size < count) region = IntArray(count)
+            return region
+        }
+    }
 
     /** Warp source bitmap into an aligned square crop of [size]x[size], optionally reusing [reuseBitmap]. */
     fun warpFace(src: Bitmap, matrix: Matrix, size: Int, reuseBitmap: Bitmap? = null): Bitmap {
@@ -170,24 +176,25 @@ object FaceMath {
                 mask[rowOff + x] = t * t * (3f - 2f * t)
             }
         }
-        if (maskCache.size > 32) maskCache.clear()
+        if (maskCache.size >= 6) maskCache.clear()
         maskCache[key] = mask
         return mask
     }
 
     /**
-     * Paste an aligned [crop] bitmap back onto [target] using inverse of [forwardMatrix]
+     * Paste aligned [cropPixels] back onto [target] using inverse of [forwardMatrix]
      * and bilinear sampling with a smooth feathered alpha mask.
      */
     fun pasteBackSoft(
         target: Bitmap,
-        crop: Bitmap,
+        cropPixels: IntArray,
+        size: Int,
+        buffer: PasteBuffer,
         forwardMatrix: Matrix,
         feather: Float = 0.15f,
     ): Bitmap {
         val w = target.width
         val h = target.height
-        val size = crop.width
         val inv = Matrix()
         if (!forwardMatrix.invert(inv)) return target
 
@@ -220,10 +227,6 @@ object FaceMath {
         val roiH = maxY - minY + 1
         if (roiW <= 1 || roiH <= 1) return target
 
-        val cropSize = size * size
-        val cropPixels = pasteCropBuf.get()?.takeIf { it.size >= cropSize }
-            ?: IntArray(cropSize).also { pasteCropBuf.set(it) }
-        crop.getPixels(cropPixels, 0, size, 0, 0, size, size)
         val mask = createFeatheredMask(size, feather)
 
         val out = if (target.isMutable && target.config == Bitmap.Config.ARGB_8888) {
@@ -232,8 +235,7 @@ object FaceMath {
             target.copy(Bitmap.Config.ARGB_8888, true)
         }
         val roiSize = roiW * roiH
-        val roiPixels = pasteRoiBuf.get()?.takeIf { it.size >= roiSize }
-            ?: IntArray(roiSize).also { pasteRoiBuf.set(it) }
+        val roiPixels = buffer.acquire(roiSize)
         out.getPixels(roiPixels, 0, roiW, minX, minY, roiW, roiH)
 
         val mVals = FloatArray(9)
@@ -399,13 +401,8 @@ object FaceMath {
         }
     }
 
-    /** Fast box-blur-based unsharp mask for Ultra HD crispness on 512x512 face crops. */
-    fun sharpenCrop(src: Bitmap, amount: Float = 0.25f): Bitmap {
-        val w = src.width
-        val h = src.height
-        val pixels = IntArray(w * h)
-        src.getPixels(pixels, 0, w, 0, 0, w, h)
-        val out = IntArray(w * h)
+    /** Sharpen the blended crop into the now-unused original pixel buffer. */
+    fun sharpenCrop(pixels: IntArray, out: IntArray, w: Int, h: Int, amount: Float) {
         for (y in 0 until h) {
             val ym = max(0, y - 1)
             val yp = min(h - 1, y + 1)
@@ -430,22 +427,12 @@ object FaceMath {
                 out[y * w + x] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
             }
         }
-        val res = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        res.setPixels(out, 0, w, 0, 0, w, h)
-        return res
     }
 
-    /** Linear blend of two identically sized bitmaps. */
-    fun blendBitmaps(enhanced: Bitmap, base: Bitmap, alpha: Float): Bitmap {
+    /** Blend directly in the engine's buffers, before uploading the result to Android. */
+    fun blendPixels(ePx: IntArray, bPx: IntArray, alpha: Float) {
         val a = alpha.coerceIn(0f, 1f)
-        if (a <= 0.001f) return base
-        if (a >= 0.999f) return enhanced
-        val w = base.width
-        val h = base.height
-        val ePx = IntArray(w * h)
-        val bPx = IntArray(w * h)
-        enhanced.getPixels(ePx, 0, w, 0, 0, w, h)
-        base.getPixels(bPx, 0, w, 0, 0, w, h)
+        if (a >= 0.999f) return
         val inv = 1f - a
         for (i in ePx.indices) {
             val ep = ePx[i]
@@ -455,13 +442,6 @@ object FaceMath {
             val nb = toByteChannel((ep and 0xFF) * a + (bp and 0xFF) * inv)
             ePx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
         }
-        val out = if (enhanced.isMutable && enhanced.config == Bitmap.Config.ARGB_8888) {
-            enhanced
-        } else {
-            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        }
-        out.setPixels(ePx, 0, w, 0, 0, w, h)
-        return out
     }
 
     fun cropThumbnail(src: Bitmap, bbox: FloatArray, size: Int = 128): Bitmap {
@@ -475,8 +455,14 @@ object FaceMath {
         val y1 = (bbox[1] - padY).toInt().coerceIn(0, h - 1)
         val x2 = (bbox[2] + padX).toInt().coerceIn(x1 + 1, w)
         val y2 = (bbox[3] + padY).toInt().coerceIn(y1 + 1, h)
-        val sub = Bitmap.createBitmap(src, x1, y1, x2 - x1, y2 - y1)
-        return Bitmap.createScaledBitmap(sub, size, size, true)
+        val thumbnail = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        Canvas(thumbnail).drawBitmap(
+            src,
+            android.graphics.Rect(x1, y1, x2, y2),
+            android.graphics.Rect(0, 0, size, size),
+            warpPaint,
+        )
+        return thumbnail
     }
 
     fun l2Normalize(vec: FloatArray): FloatArray {

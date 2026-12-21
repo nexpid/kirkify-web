@@ -28,7 +28,7 @@ enum class AiBackend(val label: String, val description: String) {
     AUTO("Auto", "Zkusí postupně Vulkan, NNAPI a XNNPACK"),
     GPU("GPU (Vulkan)", "WebGPU přes Vulkan. Výkon závisí na ovladači GPU."),
     NNAPI("NNAPI (NPU/GPU FP16)", "Systémové Android Neural Networks API s FP16"),
-    XNNPACK("XNNPACK (ARM CPU)", "ARM64 NEON na CPU. Vyzkoušej při potížích s GPU."),
+    XNNPACK("XNNPACK (CPU)", "Optimalizované výpočty na CPU. Vyzkoušej při potížích s GPU."),
     QNN("QNN (Snapdragon)", "Qualcomm Hexagon NPU (pokud je dostupný)"),
     CPU("CPU (Základní)", "Bez akcelerace (fallback)"),
 }

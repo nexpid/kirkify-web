@@ -1,7 +1,6 @@
 package xyz.nexpid.kirkify.data
 
 import android.content.Context
-import android.os.Build
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -10,7 +9,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import xyz.nexpid.kirkify.engine.AiBackend
 import xyz.nexpid.kirkify.engine.QualityPreset
-import xyz.nexpid.kirkify.engine.isMediaTek
 import xyz.nexpid.kirkify.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -43,12 +41,6 @@ data class AppSettings(
 }
 
 class SettingsStore(private val context: Context) {
-    private val defaultTurbo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        isMediaTek(Build.SOC_MANUFACTURER, Build.SOC_MODEL, Build.HARDWARE)
-    } else {
-        isMediaTek("", "", Build.HARDWARE)
-    }
-
     private val themePrefs = context.getSharedPreferences("kirkify_theme_cache", Context.MODE_PRIVATE)
 
     private object Keys {
@@ -77,12 +69,15 @@ class SettingsStore(private val context: Context) {
             val cachedDynamic = themePrefs.getBoolean("dynamic_color", false)
             return AppSettings(
                 themeMode = cachedTheme,
-                turboVideo = defaultTurbo,
+                turboVideo = true,
                 dynamicColor = cachedDynamic,
             )
         }
 
     private fun cacheTheme(themeMode: ThemeMode, dynamicColor: Boolean) {
+        if (themePrefs.getString("theme_mode", null) == themeMode.name &&
+            themePrefs.getBoolean("dynamic_color", false) == dynamicColor
+        ) return
         themePrefs.edit()
             .putString("theme_mode", themeMode.name)
             .putBoolean("dynamic_color", dynamicColor)
@@ -101,7 +96,7 @@ class SettingsStore(private val context: Context) {
             colorMatch = p[Keys.COLOR_MATCH] ?: true,
             detSize = p[Keys.DET_SIZE] ?: 640,
             detThresh = p[Keys.DET_THRESH] ?: 0.50f,
-            turboVideo = p[Keys.TURBO_VIDEO] ?: defaultTurbo,
+            turboVideo = p[Keys.TURBO_VIDEO] ?: (p[Keys.PRESET] == null),
             frameStep = p[Keys.FRAME_STEP] ?: 1,
             videoBitrateMbps = p[Keys.BITRATE] ?: 10,
             similarityThresh = p[Keys.SIM_THRESH] ?: 0.36f,
@@ -123,7 +118,7 @@ class SettingsStore(private val context: Context) {
                 colorMatch = prefs[Keys.COLOR_MATCH] ?: true,
                 detSize = prefs[Keys.DET_SIZE] ?: 640,
                 detThresh = prefs[Keys.DET_THRESH] ?: 0.50f,
-                turboVideo = prefs[Keys.TURBO_VIDEO] ?: defaultTurbo,
+                turboVideo = prefs[Keys.TURBO_VIDEO] ?: (prefs[Keys.PRESET] == null),
                 frameStep = prefs[Keys.FRAME_STEP] ?: 1,
                 videoBitrateMbps = prefs[Keys.BITRATE] ?: 10,
                 similarityThresh = prefs[Keys.SIM_THRESH] ?: 0.36f,
@@ -143,7 +138,6 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.FRAME_STEP] = next.frameStep
             prefs[Keys.BITRATE] = next.videoBitrateMbps
             prefs[Keys.SIM_THRESH] = next.similarityThresh
-            cacheTheme(next.themeMode, next.dynamicColor)
         }
     }
 }

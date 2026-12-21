@@ -1,7 +1,5 @@
 package xyz.nexpid.kirkify.ui.screens
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,7 +67,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,17 +81,14 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import xyz.nexpid.kirkify.data.MediaRepository
 import xyz.nexpid.kirkify.data.ModelSpec
-import xyz.nexpid.kirkify.data.ThumbnailCache
 import xyz.nexpid.kirkify.data.SourceFaceItem
 import xyz.nexpid.kirkify.data.SourceMode
 import xyz.nexpid.kirkify.engine.QualityPreset
 import xyz.nexpid.kirkify.service.VideoJobStatus
 import xyz.nexpid.kirkify.ui.MainViewModel
 import xyz.nexpid.kirkify.ui.components.FaceOverlayImage
+import xyz.nexpid.kirkify.ui.components.sourceThumbnail
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -291,7 +285,7 @@ fun StudioScreen(
                             }
                             FilledTonalButton(
                                 onClick = { viewModel.runPreviewSwap() },
-                                enabled = !st.isGeneratingPreview && requiredReady,
+                                enabled = !st.isGeneratingPreview && !st.isDetecting && !st.isRenderingImage && requiredReady,
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             ) {
                                 if (st.isGeneratingPreview) {
@@ -806,7 +800,9 @@ fun StudioScreen(
 
                 Button(
                     onClick = { viewModel.startKirkify() },
-                    enabled = st.mediaUri != null && requiredReady && !st.isRenderingImage && videoJob.status != VideoJobStatus.RUNNING,
+                    enabled = st.mediaUri != null && requiredReady && !st.isRenderingImage &&
+                        !st.isPreparingVideo && !st.isDetecting && !st.isGeneratingPreview &&
+                        videoJob.status != VideoJobStatus.RUNNING,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(58.dp),
@@ -816,7 +812,7 @@ fun StudioScreen(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ),
                 ) {
-                    if (st.isRenderingImage) {
+                    if (st.isRenderingImage || st.isPreparingVideo) {
                         LoadingIndicator(
                             modifier = Modifier.size(26.dp),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -983,21 +979,7 @@ private fun QuickSourceTile(
     active: Boolean,
     onClick: () -> Unit,
 ) {
-    val ctx = LocalContext.current
-    val cacheKey = "quick_${item.id}"
-    val cached = remember(cacheKey) { ThumbnailCache.get(cacheKey) }
-    val thumb by produceState<Bitmap?>(initialValue = cached, key1 = cacheKey) {
-        if (value != null) return@produceState
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                when {
-                    item.assetPath != null -> ctx.assets.open(item.assetPath).use { BitmapFactory.decodeStream(it) }
-                    item.filePath != null -> BitmapFactory.decodeFile(item.filePath)
-                    else -> null
-                }?.let { MediaRepository.scaleDownIfNeeded(it, 180) }
-            }.getOrNull()?.also { ThumbnailCache.put(cacheKey, it) }
-        }
-    }
+    val thumb by sourceThumbnail(item)
 
     Box(
         modifier = Modifier

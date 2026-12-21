@@ -114,7 +114,7 @@ object MediaCodecVideoProcessor {
                 max(1, ((durationUs / 1_000_000.0 * fps) / step).toInt())
             } else 0
 
-            // Cap video detSize to 480px (1.8x faster than 640px with same accuracy on video)
+            // Bound the detector resolution independently of the encoded video.
             val videoOptions = options.copy(detSize = options.detSize.coerceAtMost(480))
 
             // Configure HW Decoder
@@ -169,8 +169,9 @@ object MediaCodecVideoProcessor {
             var timings = ""
             val startNs = System.nanoTime()
 
-            // Bounded Bitmap pool (4 reusable frames) + 2 stage channels overlap decode / AI / encode
-            val poolSize = 4
+            // Limit the pool on low-memory devices and 4K footage. Two frames still allow
+            // the decoder or encoder to overlap inference without dropping any frames.
+            val poolSize = framePoolSize(rotW, rotH, Runtime.getRuntime().maxMemory())
             val freePool = Channel<Bitmap>(capacity = poolSize)
             repeat(poolSize) {
                 freePool.trySend(Bitmap.createBitmap(rotW, rotH, Bitmap.Config.ARGB_8888))

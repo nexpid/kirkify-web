@@ -12,12 +12,12 @@ android {
         applicationId = "xyz.nexpid.kirkify"
         minSdk = 26
         targetSdk = 36
-        versionCode = 32
-        versionName = "0.3.2"
+        versionCode = 33
+        versionName = "0.3.3"
         if (providers.gradleProperty("mtkBuild").isPresent) {
             applicationIdSuffix = ".mtk"
-            versionNameSuffix = "-mtk"
-            manifestPlaceholders["appLabel"] = "Kirkify MTK"
+            versionNameSuffix = "-fast"
+            manifestPlaceholders["appLabel"] = "Kirkify Fast"
         } else {
             manifestPlaceholders["appLabel"] = "@string/app_name"
         }
@@ -48,8 +48,8 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "x86_64")
-            isUniversalApk = false
+            include("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
+            isUniversalApk = true
         }
     }
 

@@ -5,7 +5,6 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,10 +36,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,13 +46,16 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -62,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -94,7 +97,7 @@ import xyz.nexpid.kirkify.ui.MainViewModel
 import xyz.nexpid.kirkify.ui.components.FaceOverlayImage
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun StudioScreen(
     viewModel: MainViewModel,
@@ -576,86 +579,191 @@ fun StudioScreen(
                     )
                 }
 
-                // Collapsible Advanced Settings
+                // Trigger button opening the Material 3 ModalBottomSheet for Advanced Settings
                 Surface(
+                    onClick = { advancedOpen = true },
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
-                    Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text("Pokročilé nastavení", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Text(
+                            buildString {
+                                append(if (settings.useEnhancer) "GFPGAN ${(settings.enhancerBlend * 100).roundToInt()}%" else "Bez GFPGAN")
+                                if (st.isVideo && settings.frameStep > 1) append(" • ${settings.frameStep}× step")
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                if (advancedOpen) {
+                    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    ModalBottomSheet(
+                        onDismissRequest = { advancedOpen = false },
+                        sheetState = sheetState,
+                        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { advancedOpen = !advancedOpen }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp)
+                                .navigationBarsPadding()
+                                .padding(bottom = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("Pokročilé nastavení", style = MaterialTheme.typography.titleSmall)
-                            Icon(
-                                if (advancedOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                            )
-                        }
-                        AnimatedVisibility(visible = advancedOpen) {
-                            Column(
-                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text("HD Enhancer (GFPGAN)", style = MaterialTheme.typography.bodyMedium)
-                                    Switch(
-                                        checked = settings.useEnhancer,
-                                        onCheckedChange = { on -> viewModel.updateAdvanced { it.copy(useEnhancer = on) } },
+                                    Icon(
+                                        Icons.Rounded.Tune,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text("Pokročilé nastavení", style = MaterialTheme.typography.titleLarge)
+                                }
+                                IconButton(onClick = { advancedOpen = false }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Zavřít")
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("HD Enhancer (GFPGAN)", style = MaterialTheme.typography.titleSmall)
+                                        Switch(
+                                            checked = settings.useEnhancer,
+                                            onCheckedChange = { on -> viewModel.updateAdvanced { it.copy(useEnhancer = on) } },
+                                        )
+                                    }
+                                    Text(
+                                        "Síla HD vylepšení: ${(settings.enhancerBlend * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Slider(
+                                        value = settings.enhancerBlend,
+                                        onValueChange = { v -> viewModel.updateAdvanced { it.copy(enhancerBlend = v) } },
+                                        valueRange = 0f..1f,
+                                        enabled = settings.useEnhancer,
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    Text(
+                                        "Zjemnění okrajů masky: ${(settings.maskFeather * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Slider(
+                                        value = settings.maskFeather,
+                                        onValueChange = { v -> viewModel.updateAdvanced { it.copy(maskFeather = v) } },
+                                        valueRange = 0.03f..0.38f,
+                                    )
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Barevné sladění pleti", style = MaterialTheme.typography.titleSmall)
+                                        Switch(
+                                            checked = settings.colorMatch,
+                                            onCheckedChange = { on -> viewModel.updateAdvanced { it.copy(colorMatch = on) } },
+                                        )
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    Text(
+                                        "Práh detekce obličejů: ${"%.2f".format(settings.detThresh)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Slider(
+                                        value = settings.detThresh,
+                                        onValueChange = { v -> viewModel.updateAdvanced { it.copy(detThresh = v) } },
+                                        valueRange = 0.2f..0.9f,
                                     )
                                 }
-                                Text("Síla HD vylepšení: ${(settings.enhancerBlend * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall)
-                                Slider(
-                                    value = settings.enhancerBlend,
-                                    onValueChange = { v -> viewModel.updateAdvanced { it.copy(enhancerBlend = v) } },
-                                    valueRange = 0f..1f,
-                                )
-                                Text("Zjemnění okrajů masky: ${(settings.maskFeather * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall)
-                                Slider(
-                                    value = settings.maskFeather,
-                                    onValueChange = { v -> viewModel.updateAdvanced { it.copy(maskFeather = v) } },
-                                    valueRange = 0.03f..0.38f,
-                                )
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text("Barevné sladění pleti", style = MaterialTheme.typography.bodyMedium)
-                                    Switch(
-                                        checked = settings.colorMatch,
-                                        onCheckedChange = { on -> viewModel.updateAdvanced { it.copy(colorMatch = on) } },
+                                    Text("Video", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Frame step: ${settings.frameStep} (každý ${settings.frameStep}. snímek)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                }
-                                Text("Práh detekce: ${"%.2f".format(settings.detThresh)}", style = MaterialTheme.typography.bodySmall)
-                                Slider(
-                                    value = settings.detThresh,
-                                    onValueChange = { v -> viewModel.updateAdvanced { it.copy(detThresh = v) } },
-                                    valueRange = 0.2f..0.9f,
-                                )
-                                if (st.isVideo) {
-                                    Text("Frame step: ${settings.frameStep} (každý ${settings.frameStep}. snímek)", style = MaterialTheme.typography.bodySmall)
                                     Slider(
                                         value = settings.frameStep.toFloat(),
                                         onValueChange = { v -> viewModel.updateAdvanced { it.copy(frameStep = v.roundToInt().coerceAtLeast(1)) } },
                                         valueRange = 1f..6f,
                                         steps = 4,
                                     )
-                                    Text("Bitrate videa: ${settings.videoBitrateMbps} Mbps", style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "Bitrate videa: ${settings.videoBitrateMbps} Mbps",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                     Slider(
                                         value = settings.videoBitrateMbps.toFloat(),
                                         onValueChange = { v -> viewModel.updateAdvanced { it.copy(videoBitrateMbps = v.roundToInt()) } },
                                         valueRange = 4f..24f,
                                     )
                                 }
+                            }
+
+                            Button(
+                                onClick = { advancedOpen = false },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                                shapes = ButtonDefaults.shapes(),
+                            ) {
+                                Text("Hotovo", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -775,6 +883,7 @@ fun StudioScreen(
                             if (videoJob.status == VideoJobStatus.RUNNING && videoJob.etaSeconds > 0f) {
                                 append(" • ETA ${videoJob.etaSeconds.toInt()}s")
                             }
+                            if (videoJob.aiBackend.isNotBlank()) append(" • ${videoJob.aiBackend}")
                             if (videoJob.encoderName.isNotBlank()) append(" • ${videoJob.encoderName}")
                         },
                         style = MaterialTheme.typography.bodySmall,

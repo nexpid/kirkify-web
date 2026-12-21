@@ -25,9 +25,10 @@ data class DetectedFace(
 }
 
 enum class AiBackend(val label: String, val description: String) {
-    AUTO("Auto", "Nejlepší dostupná akcelerace (XNNPACK / NNAPI)"),
-    XNNPACK("XNNPACK (ARM)", "Rychlé ARM64 NEON / FP16 na CPU — nejstabilnější"),
-    NNAPI("NNAPI (NPU/GPU)", "Systémové Android Neural Networks API"),
+    AUTO("Auto", "Nejlepší dostupná akcelerace (GPU Vulkan / NNAPI / XNNPACK)"),
+    GPU("GPU (Vulkan)", "WebGPU přes Vulkan na mobilní GPU — nejrychlejší pro video"),
+    NNAPI("NNAPI (NPU/GPU FP16)", "Systémové Android Neural Networks API s FP16"),
+    XNNPACK("XNNPACK (ARM CPU)", "ARM64 NEON na CPU — stabilní, pomalejší pro video"),
     QNN("QNN (Snapdragon)", "Qualcomm Hexagon NPU (pokud je dostupný)"),
     CPU("CPU (Základní)", "Bez akcelerace (fallback)"),
 }

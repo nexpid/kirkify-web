@@ -34,6 +34,7 @@ data class VideoProgress(
     val previewFrame: Bitmap? = null,
     val encoderName: String = "",
     val decoderName: String = "",
+    val aiBackend: String = "",
 )
 
 private data class DecodedFrame(
@@ -124,6 +125,14 @@ object MediaCodecVideoProcessor {
             decoder.start()
             val decName = decoder.name
 
+            // Pre-load AI sessions BEFORE starting FPS/ETA timer so model load doesn't skew speed
+            val needRec = !options.swapAllFaces && options.targetEmbeddings.isNotEmpty()
+            engine.warmUp(
+                backend = backend,
+                needRecognition = needRec,
+                useEnhancer = options.useEnhancer && options.enhancerBlend > 0.01f,
+            )
+
             // Configure HW Encoder (H.264)
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             val encCaps = encoder.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -135,6 +144,13 @@ object MediaCodecVideoProcessor {
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
             encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val encInFmt = runCatching { encoder.inputFormat }.getOrNull()
+            val encStride = if (encInFmt != null && encInFmt.containsKey(MediaFormat.KEY_STRIDE)) {
+                encInFmt.getInteger(MediaFormat.KEY_STRIDE).coerceAtLeast(outW)
+            } else outW
+            val encSliceHeight = if (encInFmt != null && encInFmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)) {
+                encInFmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT).coerceAtLeast(outH)
+            } else outH
             encoder.start()
             val encName = encoder.name
 
@@ -306,7 +322,12 @@ object MediaCodecVideoProcessor {
                         }
                         val encInBuf = activeEncoder.getInputBuffer(encInIdx)!!
                         val bytesWritten = YuvUtils.bitmapToYuvBuffer(
-                            frame.bitmap, encInBuf, semiPlanar, encScratch
+                            frame.bitmap,
+                            encInBuf,
+                            semiPlanar,
+                            encScratch,
+                            rowStride = encStride,
+                            sliceHeight = encSliceHeight,
                         )
                         activeEncoder.queueInputBuffer(encInIdx, 0, bytesWritten, frame.ptsUs, 0)
                         processedFrames++
@@ -338,6 +359,7 @@ object MediaCodecVideoProcessor {
                                     previewFrame = preview,
                                     encoderName = encName,
                                     decoderName = decName,
+                                    aiBackend = engine.activeBackendReport,
                                 )
                             )
                         }
@@ -401,6 +423,7 @@ object MediaCodecVideoProcessor {
                 etaSeconds = 0f,
                 encoderName = encName,
                 decoderName = decName,
+                aiBackend = engine.activeBackendReport,
             )
             onProgress(finalProg)
             finalProg

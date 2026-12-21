@@ -48,6 +48,7 @@ import xyz.nexpid.kirkify.ui.theme.ThemeMode
 fun SettingsScreen(viewModel: MainViewModel) {
     val models by viewModel.modelStates.collectAsState()
     val settings by viewModel.settings.collectAsState()
+    val activeBackend by viewModel.activeBackend.collectAsState()
 
     Column(
         modifier = Modifier
@@ -110,7 +111,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
             ) {
                 Text("Hardware akcelerace (ONNX)", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Aktivní: ${viewModel.activeBackendLabel} • Video: HW MediaCodec",
+                    "Aktivní: $activeBackend • Video: HW MediaCodec",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

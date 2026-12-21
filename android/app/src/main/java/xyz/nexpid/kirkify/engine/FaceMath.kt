@@ -120,6 +120,8 @@ object FaceMath {
 
     private val maskCache = ConcurrentHashMap<Long, FloatArray>()
     private val warpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val pasteCropBuf = ThreadLocal<IntArray>()
+    private val pasteRoiBuf = ThreadLocal<IntArray>()
 
     /** Warp source bitmap into an aligned square crop of [size]x[size], optionally reusing [reuseBitmap]. */
     fun warpFace(src: Bitmap, matrix: Matrix, size: Int, reuseBitmap: Bitmap? = null): Bitmap {
@@ -218,7 +220,9 @@ object FaceMath {
         val roiH = maxY - minY + 1
         if (roiW <= 1 || roiH <= 1) return target
 
-        val cropPixels = IntArray(size * size)
+        val cropSize = size * size
+        val cropPixels = pasteCropBuf.get()?.takeIf { it.size >= cropSize }
+            ?: IntArray(cropSize).also { pasteCropBuf.set(it) }
         crop.getPixels(cropPixels, 0, size, 0, 0, size, size)
         val mask = createFeatheredMask(size, feather)
 
@@ -227,7 +231,9 @@ object FaceMath {
         } else {
             target.copy(Bitmap.Config.ARGB_8888, true)
         }
-        val roiPixels = IntArray(roiW * roiH)
+        val roiSize = roiW * roiH
+        val roiPixels = pasteRoiBuf.get()?.takeIf { it.size >= roiSize }
+            ?: IntArray(roiSize).also { pasteRoiBuf.set(it) }
         out.getPixels(roiPixels, 0, roiW, minX, minY, roiW, roiH)
 
         val mVals = FloatArray(9)

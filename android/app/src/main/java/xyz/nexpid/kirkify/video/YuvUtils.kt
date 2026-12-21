@@ -163,76 +163,88 @@ object YuvUtils {
 
     /**
      * Write ARGB_8888 Bitmap into an encoder input ByteBuffer using NV12 (semi-planar)
-     * or I420 (planar) layout via a single bulk native put().
+     * or I420 (planar) layout via a single bulk native put(), respecting optional encoder
+     * row stride & slice height alignment (e.g. Exynos MFC 16px alignment on 1080p).
      */
     fun bitmapToYuvBuffer(
         bitmap: Bitmap,
         dest: ByteBuffer,
         semiPlanar: Boolean,
         scratch: YuvScratch = YuvScratch(),
+        rowStride: Int = bitmap.width,
+        sliceHeight: Int = bitmap.height,
     ): Int {
         val w = bitmap.width
         val h = bitmap.height
-        val ySize = w * h
-        val uvSize = (w shr 1) * (h shr 1) * 2
-        val total = ySize + uvSize
+        val stride = rowStride.coerceAtLeast(w)
+        val sliceH = sliceHeight.coerceAtLeast(h)
+        val yPlaneSize = stride * sliceH
+        val uvRowStride = if (semiPlanar) stride else (stride shr 1)
+        val uvSliceH = sliceH shr 1
+        val total = if (semiPlanar) {
+            yPlaneSize + uvRowStride * uvSliceH
+        } else {
+            yPlaneSize + uvRowStride * uvSliceH * 2
+        }
 
-        val pixels = scratch.ensurePixels(ySize)
+        val pixels = scratch.ensurePixels(w * h)
         val out = scratch.ensureYuvOut(total)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        var uvPos = ySize
-        val vStart = ySize + (uvSize shr 1)
-        var uPlanarPos = ySize
-        var vPlanarPos = vStart
+        val vStart = yPlaneSize + uvRowStride * uvSliceH
 
-        // Combined single-pass row-pair loop improves L1 cache locality by 2x
         var row = 0
         while (row < h) {
-            val rowOff = row * w
-            val nextRowOff = rowOff + w
+            val srcRow0 = row * w
+            val dstRow0 = row * stride
             val hasNextRow = (row + 1) < h
+            val srcRow1 = srcRow0 + w
+            val dstRow1 = dstRow0 + stride
+            val uvRowIdx = row shr 1
+            var uvPos = yPlaneSize + uvRowIdx * uvRowStride
+            var uPlanarPos = yPlaneSize + uvRowIdx * uvRowStride
+            var vPlanarPos = vStart + uvRowIdx * uvRowStride
+
             var col = 0
             while (col < w) {
-                val p0 = pixels[rowOff + col]
+                val p0 = pixels[srcRow0 + col]
                 val r0 = (p0 shr 16) and 0xFF
                 val g0 = (p0 shr 8) and 0xFF
                 val b0 = p0 and 0xFF
                 var y0 = ((66 * r0 + 129 * g0 + 25 * b0 + 128) shr 8) + 16
                 if (y0 < 0) y0 = 0 else if (y0 > 255) y0 = 255
-                out[rowOff + col] = y0.toByte()
+                out[dstRow0 + col] = y0.toByte()
 
                 if (col + 1 < w) {
-                    val p1 = pixels[rowOff + col + 1]
+                    val p1 = pixels[srcRow0 + col + 1]
                     val r1 = (p1 shr 16) and 0xFF
                     val g1 = (p1 shr 8) and 0xFF
                     val b1 = p1 and 0xFF
                     var y1 = ((66 * r1 + 129 * g1 + 25 * b1 + 128) shr 8) + 16
                     if (y1 < 0) y1 = 0 else if (y1 > 255) y1 = 255
-                    out[rowOff + col + 1] = y1.toByte()
+                    out[dstRow0 + col + 1] = y1.toByte()
                 }
 
                 if (hasNextRow) {
-                    val p2 = pixels[nextRowOff + col]
+                    val p2 = pixels[srcRow1 + col]
                     val r2 = (p2 shr 16) and 0xFF
                     val g2 = (p2 shr 8) and 0xFF
                     val b2 = p2 and 0xFF
                     var y2 = ((66 * r2 + 129 * g2 + 25 * b2 + 128) shr 8) + 16
                     if (y2 < 0) y2 = 0 else if (y2 > 255) y2 = 255
-                    out[nextRowOff + col] = y2.toByte()
+                    out[dstRow1 + col] = y2.toByte()
 
                     if (col + 1 < w) {
-                        val p3 = pixels[nextRowOff + col + 1]
+                        val p3 = pixels[srcRow1 + col + 1]
                         val r3 = (p3 shr 16) and 0xFF
                         val g3 = (p3 shr 8) and 0xFF
                         val b3 = p3 and 0xFF
                         var y3 = ((66 * r3 + 129 * g3 + 25 * b3 + 128) shr 8) + 16
                         if (y3 < 0) y3 = 0 else if (y3 > 255) y3 = 255
-                        out[nextRowOff + col + 1] = y3.toByte()
+                        out[dstRow1 + col + 1] = y3.toByte()
                     }
                 }
 
-                // Write subsampled chroma (one U,V pair per 2x2 block)
                 if ((col + 1) < w && hasNextRow) {
                     var u = (((-38 * r0 - 74 * g0 + 112 * b0 + 128) shr 8) + 128)
                     var v = (((112 * r0 - 94 * g0 - 18 * b0 + 128) shr 8) + 128)
@@ -251,9 +263,10 @@ object YuvUtils {
             row += 2
         }
 
+        val writeLen = total.coerceAtMost(dest.capacity())
         dest.clear()
-        dest.put(out, 0, total)
+        dest.put(out, 0, writeLen)
         dest.flip()
-        return total
+        return writeLen
     }
 }

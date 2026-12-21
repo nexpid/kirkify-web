@@ -89,8 +89,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _inspector = MutableStateFlow<SourceInspectorState?>(null)
     val inspector: StateFlow<SourceInspectorState?> = _inspector.asStateFlow()
 
-    val activeBackendLabel: String
-        get() = app.faceEngine.activeBackendReport
+    val activeBackend: StateFlow<String> = app.faceEngine.activeBackendState
 
     init {
         refreshSources()

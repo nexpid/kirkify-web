@@ -200,9 +200,9 @@ class ONNXFaceEnhancer:
             out = self.session.run([self.output_name], {self.input_name: inp})[0][0]
 
         np.clip(out, -1.0, 1.0, out=out)
-        out = ((out + 1.0) * 127.5).astype(np.uint8)
-        restored_bgr = out[::-1].transpose(1, 2, 0)
-        restored_bgr = np.ascontiguousarray(restored_bgr)
+        np.add(out, 1.0, out=out)
+        np.multiply(out, 127.5, out=out)
+        restored_bgr = np.ascontiguousarray(out.astype(np.uint8)[::-1].transpose(1, 2, 0))
 
         # Blend in aligned 512x512 space first according to user's blend slider
         if blend >= 0.995:

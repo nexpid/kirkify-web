@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import xyz.nexpid.kirkify.KirkifyApp
 import xyz.nexpid.kirkify.MainActivity
@@ -44,6 +45,7 @@ data class VideoJobState(
     val outputFile: File? = null,
     val encoderName: String = "",
     val decoderName: String = "",
+    val aiBackend: String = "",
     val sourceLabel: String = "",
     val fileName: String = "",
     val error: String? = null,
@@ -117,6 +119,14 @@ class VideoProcessingService : Service() {
         val app = application as KirkifyApp
         val outFile = File(File(cacheDir, "outputs").apply { mkdirs() }, "kirkify_${System.currentTimeMillis()}.mp4")
 
+        val pm = getSystemService(PowerManager::class.java)
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Kirkify::VideoRender")?.apply {
+                setReferenceCounted(false)
+                acquire(60 * 60 * 1000L) // max 60 min safety timeout
+            }
+        }.getOrNull()
+
         job = scope.launch {
             try {
                 var keptPreview: Bitmap? = null
@@ -143,6 +153,7 @@ class VideoProcessingService : Service() {
                                 lastPreview = keptPreview,
                                 encoderName = prog.encoderName,
                                 decoderName = prog.decoderName,
+                                aiBackend = prog.aiBackend,
                                 sourceLabel = req.sourceLabel,
                                 fileName = req.fileName,
                             )
@@ -172,6 +183,7 @@ class VideoProcessingService : Service() {
                         outputFile = outFile,
                         encoderName = finalProg.encoderName,
                         decoderName = finalProg.decoderName,
+                        aiBackend = finalProg.aiBackend,
                         sourceLabel = req.sourceLabel,
                         fileName = req.fileName,
                     )
@@ -188,6 +200,7 @@ class VideoProcessingService : Service() {
                     )
                 )
             } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }

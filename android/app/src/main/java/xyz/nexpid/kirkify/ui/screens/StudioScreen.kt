@@ -106,7 +106,8 @@ fun StudioScreen(
 ) {
     val ctx = LocalContext.current
     val st by viewModel.studio.collectAsState()
-    val settings by viewModel.settings.collectAsState()
+    val preferences by viewModel.settings.collectAsState()
+    val settings = preferences.forMedia(st.isVideo)
     val modelStates by viewModel.modelStates.collectAsState()
     val videoJob by viewModel.videoJobState.collectAsState()
     val customs by viewModel.customSources.collectAsState()
@@ -525,6 +526,27 @@ fun StudioScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Kvalita & Render", style = MaterialTheme.typography.titleMedium)
+                if (st.isVideo) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Turbo pro video", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Bez HD doostření. U téměř stejných snímků znovu použije výřez obličeje. " +
+                                    "Při ztrátě detailů zvol HD.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.turboVideo,
+                            onCheckedChange = { on -> viewModel.updateAdvanced { it.copy(turboVideo = on) } },
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -532,7 +554,7 @@ fun StudioScreen(
                 ) {
                     val presets = QualityPreset.entries
                     presets.forEachIndexed { index, preset ->
-                        val active = settings.qualityPreset == preset
+                        val active = !settings.turboVideo && settings.qualityPreset == preset
                         ToggleButton(
                             checked = active,
                             onCheckedChange = { viewModel.applyQualityPreset(preset) },
@@ -573,7 +595,7 @@ fun StudioScreen(
                     )
                 } else if (st.isVideo && settings.useEnhancer && enhancerReady) {
                     Text(
-                        "Tip: GFPGAN běží na mobilním CPU a výrazně zpomaluje video. Pro rychlý render zvol Rychlá (nebo vyšší Frame step).",
+                        "GFPGAN může výrazně zpomalit video. Pro rychlejší zpracování zapni Turbo.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -606,6 +628,7 @@ fun StudioScreen(
                         }
                         Text(
                             buildString {
+                                if (st.isVideo && settings.turboVideo) append("Turbo • ")
                                 append(if (settings.useEnhancer) "GFPGAN ${(settings.enhancerBlend * 100).roundToInt()}%" else "Bez GFPGAN")
                                 if (st.isVideo && settings.frameStep > 1) append(" • ${settings.frameStep}× step")
                             },
@@ -670,6 +693,7 @@ fun StudioScreen(
                                     ) {
                                         Text("HD Enhancer (GFPGAN)", style = MaterialTheme.typography.titleSmall)
                                         Switch(
+                                            enabled = !settings.turboVideo,
                                             checked = settings.useEnhancer,
                                             onCheckedChange = { on -> viewModel.updateAdvanced { it.copy(useEnhancer = on) } },
                                         )
@@ -732,6 +756,17 @@ fun StudioScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text("Video", style = MaterialTheme.typography.titleSmall)
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Turbo pro video", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(
+                                            checked = preferences.turboVideo,
+                                            onCheckedChange = { on -> viewModel.updateAdvanced { it.copy(turboVideo = on) } },
+                                        )
+                                    }
                                     Text(
                                         "Frame step: ${settings.frameStep} (každý ${settings.frameStep}. snímek)",
                                         style = MaterialTheme.typography.bodySmall,
@@ -908,6 +943,14 @@ fun StudioScreen(
                                 )
                             } ?: ContainedLoadingIndicator()
                         }
+                    }
+
+                    if (videoJob.timings.isNotEmpty()) {
+                        Text(
+                            videoJob.timings,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
 
                     videoJob.error?.let {

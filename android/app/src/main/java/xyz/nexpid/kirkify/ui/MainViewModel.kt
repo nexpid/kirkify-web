@@ -20,6 +20,7 @@ import xyz.nexpid.kirkify.engine.QualityPreset
 import xyz.nexpid.kirkify.engine.SwapOptions
 import xyz.nexpid.kirkify.service.VideoJobBus
 import xyz.nexpid.kirkify.service.VideoJobState
+import xyz.nexpid.kirkify.service.VideoJobStatus
 import xyz.nexpid.kirkify.service.VideoProcessingService
 import xyz.nexpid.kirkify.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
@@ -122,15 +123,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAiBackend(backend: AiBackend) {
         viewModelScope.launch {
             app.settingsStore.update { it.copy(aiBackend = backend) }
-            app.faceEngine.unload()
+            if (VideoJobBus.state.value.status != VideoJobStatus.RUNNING) {
+                app.faceEngine.unload()
+            }
         }
     }
 
     fun applyQualityPreset(preset: QualityPreset) {
+        val isVideo = studio.value.isVideo
         viewModelScope.launch {
             app.settingsStore.update {
                 it.copy(
                     qualityPreset = preset,
+                    turboVideo = !isVideo && it.turboVideo,
                     useEnhancer = preset.useEnhancer,
                     enhancerBlend = preset.enhancerBlend,
                     maskFeather = preset.maskFeather,
@@ -151,7 +156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadModel(spec: ModelSpec) = app.modelManager.startDownload(spec)
     fun downloadRecommendedModels() = app.modelManager.downloadRecommended()
     fun cancelModelDownload(spec: ModelSpec) = app.modelManager.cancelDownload(spec)
-    fun deleteModel(spec: ModelSpec) {
+    fun deleteModel(spec: ModelSpec) = viewModelScope.launch {
         app.faceEngine.unload()
         if (spec == ModelSpec.REC_W600K_R50) {
             app.sourceFaceRepo.clearEmbeddingCache()
@@ -324,7 +329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         MediaRepository.decodeBitmapFromUri(ctx, uri, maxDim = 1600)
                     } ?: error("Obrázek není načten.")
                 }
-                val s = settings.value
+                val s = settings.value.forMedia(st.isVideo)
                 val faces = app.faceEngine.detectFaces(
                     bitmap = frame,
                     detSize = s.detSize,
@@ -377,7 +382,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _studio.update { it.copy(isGeneratingPreview = true, error = null) }
             try {
-                val s = settings.value
+                val s = settings.value.forMedia(st.isVideo)
                 val t0 = System.nanoTime()
                 val (srcEmb, srcLabel) = app.sourceFaceRepo.resolveSourceEmbedding(
                     st.sourceMode, st.selectedSources, s.aiBackend
@@ -420,7 +425,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _studio.update { it.copy(isRenderingImage = true, error = null, outputImageBitmap = null) }
             try {
                 val ctx = getApplication<Application>()
-                val s = settings.value
+                val s = settings.value.forMedia(st.isVideo)
                 val (srcEmb, srcLabel) = app.sourceFaceRepo.resolveSourceEmbedding(
                     st.sourceMode, st.selectedSources, s.aiBackend
                 )
@@ -447,7 +452,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startVideoRender(uri: Uri, st: StudioUiState) {
         viewModelScope.launch {
             try {
-                val s = settings.value
+                val s = settings.value.forMedia(st.isVideo)
                 val (srcEmb, srcLabel) = app.sourceFaceRepo.resolveSourceEmbedding(
                     st.sourceMode, st.selectedSources, s.aiBackend
                 )
@@ -490,6 +495,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         colorMatch = s.colorMatch,
         detSize = s.detSize,
         detThresh = s.detThresh,
+        turboVideo = s.turboVideo,
         frameStep = s.frameStep,
         videoBitrateMbps = s.videoBitrateMbps,
         swapAllFaces = st.swapAllFaces,

@@ -118,7 +118,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon --build-cache --stacktrace
+        run: ./gradlew testReleaseUnitTest assembleRelease --no-daemon --build-cache --stacktrace
 
       - name: Rename APK artifacts
         if: steps.reuse.outputs.found != 'true'

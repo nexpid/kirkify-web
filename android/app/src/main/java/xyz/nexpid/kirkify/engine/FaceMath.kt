@@ -308,14 +308,23 @@ object FaceMath {
         return out
     }
 
-    /** Subtle per-channel mean/std alignment in RGB/luminance space matching target skin tone. */
-    fun matchCropColor(swapped: Bitmap, reference: Bitmap, strength: Float = 0.5f): Bitmap {
-        val size = swapped.width
+    /** Feather at 128px, then let Android scale and composite the premultiplied crop. */
+    fun pasteVideoCrop(target: Bitmap, crop: Bitmap, pixels: IntArray, forward: Matrix, feather: Float) {
+        val inverse = Matrix()
+        if (!forward.invert(inverse)) return
+        val size = crop.width
+        val mask = createFeatheredMask(size, feather)
+        for (i in mask.indices) {
+            val alpha = (mask[i] * 255f + 0.5f).toInt()
+            pixels[i] = (pixels[i] and 0xffffff) or (alpha shl 24)
+        }
+        crop.setPixels(pixels, 0, size, 0, 0, size, size)
+        Canvas(target).drawBitmap(crop, inverse, warpPaint)
+    }
+
+    /** Adjust the reusable output pixels in place before uploading them to the bitmap. */
+    fun matchCropColor(sPx: IntArray, rPx: IntArray, size: Int, strength: Float = 0.5f) {
         val n = size * size
-        val sPx = IntArray(n)
-        val rPx = IntArray(n)
-        swapped.getPixels(sPx, 0, size, 0, 0, size, size)
-        reference.getPixels(rPx, 0, size, 0, 0, size, size)
 
         var srM = 0.0; var sgM = 0.0; var sbM = 0.0
         var rrM = 0.0; var rgM = 0.0; var rbM = 0.0
@@ -337,7 +346,7 @@ object FaceMath {
                 }
             }
         }
-        if (count < 16) return swapped
+        if (count < 16) return
         srM /= count; sgM /= count; sbM /= count
         rrM /= count; rgM /= count; rbM /= count
 
@@ -388,13 +397,6 @@ object FaceMath {
             if (nb < 0) nb = 0 else if (nb > 255) nb = 255
             sPx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
         }
-        val out = if (swapped.isMutable && swapped.config == Bitmap.Config.ARGB_8888) {
-            swapped
-        } else {
-            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        }
-        out.setPixels(sPx, 0, size, 0, 0, size, size)
-        return out
     }
 
     /** Fast box-blur-based unsharp mask for Ultra HD crispness on 512x512 face crops. */

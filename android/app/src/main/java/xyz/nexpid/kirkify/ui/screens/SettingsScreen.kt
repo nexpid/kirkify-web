@@ -76,7 +76,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text("Správce AI modelů", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Optimalizované FP16 + buffalo_s modely",
+                            "Pro Turbo stačí tři povinné modely.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

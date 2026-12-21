@@ -46,6 +46,7 @@ data class VideoJobState(
     val encoderName: String = "",
     val decoderName: String = "",
     val aiBackend: String = "",
+    val timings: String = "",
     val sourceLabel: String = "",
     val fileName: String = "",
     val error: String? = null,
@@ -154,6 +155,7 @@ class VideoProcessingService : Service() {
                                 encoderName = prog.encoderName,
                                 decoderName = prog.decoderName,
                                 aiBackend = prog.aiBackend,
+                                timings = prog.timings,
                                 sourceLabel = req.sourceLabel,
                                 fileName = req.fileName,
                             )
@@ -184,6 +186,7 @@ class VideoProcessingService : Service() {
                         encoderName = finalProg.encoderName,
                         decoderName = finalProg.decoderName,
                         aiBackend = finalProg.aiBackend,
+                        timings = finalProg.timings,
                         sourceLabel = req.sourceLabel,
                         fileName = req.fileName,
                     )

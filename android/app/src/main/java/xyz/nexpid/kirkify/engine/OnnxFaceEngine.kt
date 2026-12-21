@@ -30,11 +30,10 @@ import java.nio.ShortBuffer
 import java.util.EnumSet
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin ONNX Runtime face detection (SCRFD det_500m), recognition (w600k_mbf),
- * swapping (inswapper_128_fp16), and HD enhancement (gfpgan_1.4_fp16).
+ * Pure-Kotlin ONNX Runtime face detection (SCRFD det_500m), recognition (w600k_r50),
+ * swapping (inswapper_128), and HD enhancement (gfpgan_1.4_fp16).
  */
 class OnnxFaceEngine(
     private val context: Context,
@@ -55,6 +54,9 @@ class OnnxFaceEngine(
     private var cachedLatentResult: FloatArray? = null
 
     // Reusable scratch buffers guarded by [mutex] to eliminate multi-MB per-frame GC during video
+    // Detector and recognition run sequentially. Both swap inputs must stay live together.
+    private val imageInput = DirectFloatInput()
+    private val latentInput = DirectFloatInput()
     private val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var detCanvasBmp: Bitmap? = null
     private var detPixels: IntArray = IntArray(0)
@@ -78,7 +80,11 @@ class OnnxFaceEngine(
         private set(value) { _activeBackend.value = value }
     private var frameLogCounter = 0
 
-    fun unload() {
+    suspend fun unload() = withContext(Dispatchers.Default) {
+        mutex.withLock { unloadLocked() }
+    }
+
+    private fun unloadLocked() {
         runCatching { detSession?.close() }
         runCatching { recSession?.close() }
         runCatching { swapSession?.close() }
@@ -210,7 +216,7 @@ class OnnxFaceEngine(
 
     private fun ensureCoreLocked(backend: AiBackend, needRecognition: Boolean = false) {
         if (loadedBackend != backend && loadedBackend != null) {
-            unload()
+            unloadLocked()
         }
         if (detSession == null) {
             val f = modelManager.getModelFile(ModelSpec.DET_500M)
@@ -280,6 +286,7 @@ class OnnxFaceEngine(
         inputName: String,
         data: FloatArray,
         shape: LongArray,
+        scratch: DirectFloatInput = imageInput,
     ): OnnxTensor {
         val info = session.inputInfo[inputName]?.info as? TensorInfo
         val javaType = info?.type ?: OnnxJavaType.FLOAT
@@ -287,7 +294,7 @@ class OnnxFaceEngine(
             val halfs = ShortArray(data.size) { FaceMath.floatToHalf(data[it]) }
             OnnxTensor.createTensor(env, ShortBuffer.wrap(halfs), shape, OnnxJavaType.FLOAT16)
         } else {
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape)
+            OnnxTensor.createTensor(env, scratch.fill(data), shape)
         }
     }
 
@@ -359,24 +366,29 @@ class OnnxFaceEngine(
     }
 
     /** Swap selected faces in [bitmap] with [sourceEmbedding] and optional GFPGAN HD enhancement. */
-    suspend fun swapFaces(
+    internal suspend fun swapFaces(
         bitmap: Bitmap,
         sourceEmbedding: FloatArray,
         options: SwapOptions,
         backend: AiBackend = AiBackend.AUTO,
         mutateInPlace: Boolean = false,
-        isVideoFrame: Boolean = false,
+        video: VideoInference? = null,
+        ptsUs: Long = 0L,
     ): Pair<Bitmap, Int> = withContext(Dispatchers.Default) {
         mutex.withLock {
             val needRec = !options.swapAllFaces && options.targetEmbeddings.isNotEmpty()
             ensureCoreLocked(backend, needRecognition = needRec)
             val t0 = System.nanoTime()
-            var rawFaces = runScrfdDetect(bitmap, options.detSize, options.detThresh)
+            var rawFaces = runScrfdDetect(bitmap, options.detSize, options.detThresh, options.turboVideo)
             // Fallback to 640px only for still images or oversized detSize (> 640); avoid double-detecting empty video frames
-            if (rawFaces.isEmpty() && options.detSize != 640 && (!isVideoFrame || options.detSize > 640)) {
+            if (rawFaces.isEmpty() && options.detSize != 640 && !options.turboVideo && (video == null || options.detSize > 640)) {
                 rawFaces = runScrfdDetect(bitmap, 640, options.detThresh)
             }
             val tDet = System.nanoTime()
+            if (video != null) video.detectNs += tDet - t0
+            // Do not carry results across cuts, missing faces, or multiple candidates.
+            val cache = video?.cache
+            if (rawFaces.size != 1) cache?.clear()
             if (rawFaces.isEmpty()) return@withLock bitmap to 0
             rawFaces = rawFaces.sortedBy { it.bbox[0] }
 
@@ -393,7 +405,12 @@ class OnnxFaceEngine(
                 }
                 else -> rawFaces
             }
-            if (chosen.isEmpty()) return@withLock bitmap to 0
+            if (needRec && video != null) video.identifyNs += System.nanoTime() - tDet
+            if (chosen.isEmpty()) {
+                cache?.clear()
+                return@withLock bitmap to 0
+            }
+            val singleFaceCache = cache?.takeIf { rawFaces.size == 1 }
 
             val latent = projectLatentLocked(sourceEmbedding)
             var enhancer = if (options.useEnhancer && options.enhancerBlend > 0.01f) {
@@ -412,12 +429,26 @@ class OnnxFaceEngine(
                 val swapMat = FaceMath.estimateSimilarityMatrix(face.kps, FaceMath.INSWAPPER_128)
                 val crop128 = FaceMath.warpFace(working, swapMat, 128, reuseBitmap = swapCropBmp)
                 swapCropBmp = crop128
-                val swapped128Raw = runInswapperWithFallbackLocked(crop128, latent)
-                val swapped128 = if (options.colorMatch) {
-                    FaceMath.matchCropColor(swapped128Raw, crop128, strength = 0.45f)
-                } else swapped128Raw
-
-                working = FaceMath.pasteBackSoft(working, swapped128, swapMat, feather = options.maskFeather)
+                crop128.getPixels(swapPixels, 0, 128, 0, 0, 128, 128)
+                val cached = singleFaceCache?.lookup(ptsUs, face.bbox, swapPixels)
+                if (cached != null) {
+                    video.reused++
+                    cached.copyInto(swapOutPx)
+                } else {
+                    runInswapperWithFallbackLocked(latent)
+                    singleFaceCache?.save(ptsUs, face.bbox, swapPixels, swapOutPx)
+                }
+                if (options.colorMatch) {
+                    FaceMath.matchCropColor(swapOutPx, swapPixels, 128, strength = 0.45f)
+                }
+                val swapped128 = swapOutBmp
+                    ?: Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).also { swapOutBmp = it }
+                if (options.turboVideo) {
+                    FaceMath.pasteVideoCrop(working, swapped128, swapOutPx, swapMat, options.maskFeather)
+                } else {
+                    swapped128.setPixels(swapOutPx, 0, 128, 0, 0, 128, 128)
+                    working = FaceMath.pasteBackSoft(working, swapped128, swapMat, feather = options.maskFeather)
+                }
                 swapNs += System.nanoTime() - ts0
 
                 if (enhancer != null) {
@@ -435,6 +466,10 @@ class OnnxFaceEngine(
                     enhNs += System.nanoTime() - te0
                 }
             }
+            if (video != null) {
+                video.swapNs += swapNs
+                video.enhanceNs += enhNs
+            }
             val n = frameLogCounter++
             if (n < 3 || n % 30 == 0) {
                 Log.i(
@@ -448,31 +483,27 @@ class OnnxFaceEngine(
 
     private data class RawFace(val bbox: FloatArray, val kps: Array<FloatArray>, val score: Float)
 
-    private fun runScrfdDetect(bitmap: Bitmap, detSize: Int, thresh: Float): List<RawFace> {
+    private fun runScrfdDetect(
+        bitmap: Bitmap,
+        detSize: Int,
+        thresh: Float,
+        trimPadding: Boolean = false,
+    ): List<RawFace> {
         val session = detSession ?: return emptyList()
-        val imRatio = bitmap.height.toFloat() / bitmap.width.toFloat()
-        val modelSize = detSize.coerceIn(160, 1024)
-        val newW: Int
-        val newH: Int
-        if (imRatio > 1f) {
-            newH = modelSize
-            newW = (newH / imRatio).roundToInt().coerceAtLeast(1)
-        } else {
-            newW = modelSize
-            newH = (newW * imRatio).roundToInt().coerceAtLeast(1)
-        }
-        val detScale = newH.toFloat() / bitmap.height.toFloat()
+        val (newW, newH, inputW, inputH) = detectorSize(bitmap.width, bitmap.height, detSize, trimPadding)
+        val scaleX = newW.toFloat() / bitmap.width
+        val scaleY = newH.toFloat() / bitmap.height
 
-        val canvasBmp = detCanvasBmp?.takeIf { it.width == modelSize && it.height == modelSize }
-            ?: Bitmap.createBitmap(modelSize, modelSize, Bitmap.Config.ARGB_8888).also { detCanvasBmp = it }
+        val canvasBmp = detCanvasBmp?.takeIf { it.width == inputW && it.height == inputH }
+            ?: Bitmap.createBitmap(inputW, inputH, Bitmap.Config.ARGB_8888).also { detCanvasBmp = it }
         val canvas = Canvas(canvasBmp)
         canvas.drawColor(Color.BLACK)
         canvas.drawBitmap(bitmap, null, Rect(0, 0, newW, newH), filterPaint)
 
-        val hw = modelSize * modelSize
+        val hw = inputW * inputH
         if (detPixels.size < hw) detPixels = IntArray(hw)
         val pixels = detPixels
-        canvasBmp.getPixels(pixels, 0, modelSize, 0, 0, modelSize, modelSize)
+        canvasBmp.getPixels(pixels, 0, inputW, 0, 0, inputW, inputH)
         if (detInputData.size != 3 * hw) detInputData = FloatArray(3 * hw)
         val inputData = detInputData
         val inv128 = 1f / 128f
@@ -484,7 +515,7 @@ class OnnxFaceEngine(
         }
 
         val inputName = session.inputNames.first()
-        val shape = longArrayOf(1, 3, modelSize.toLong(), modelSize.toLong())
+        val shape = longArrayOf(1, 3, inputH.toLong(), inputW.toLong())
         val candidates = mutableListOf<RawFace>()
         val strides = intArrayOf(8, 16, 32)
         val fmc = strides.size
@@ -503,8 +534,8 @@ class OnnxFaceEngine(
                     val boxes = outputs[sIdx + fmc]
                     val kpss = outputs[sIdx + fmc * 2]
 
-                    val featH = modelSize / stride
-                    val featW = modelSize / stride
+                    val featH = inputH / stride
+                    val featW = inputW / stride
                     val total = featH * featW * numAnchors
                     if (scores.size < total) continue
 
@@ -515,19 +546,19 @@ class OnnxFaceEngine(
                             for (a in 0 until numAnchors) {
                                 val row = (y * featW + x) * numAnchors + a
                                 val sc = scores[row]
-                                if (sc < thresh) continue
+                                if (!sc.isFinite() || sc < thresh) continue
 
                                 val bOff = row * 4
-                                val x1 = (ax - boxes[bOff] * stride) / detScale
-                                val y1 = (ay - boxes[bOff + 1] * stride) / detScale
-                                val x2 = (ax + boxes[bOff + 2] * stride) / detScale
-                                val y2 = (ay + boxes[bOff + 3] * stride) / detScale
+                                val x1 = (ax - boxes[bOff] * stride) / scaleX
+                                val y1 = (ay - boxes[bOff + 1] * stride) / scaleY
+                                val x2 = (ax + boxes[bOff + 2] * stride) / scaleX
+                                val y2 = (ay + boxes[bOff + 3] * stride) / scaleY
 
                                 val kOff = row * 10
                                 val kps = Array(5) { k ->
                                     floatArrayOf(
-                                        (ax + kpss[kOff + k * 2] * stride) / detScale,
-                                        (ay + kpss[kOff + k * 2 + 1] * stride) / detScale,
+                                        (ax + kpss[kOff + k * 2] * stride) / scaleX,
+                                        (ay + kpss[kOff + k * 2 + 1] * stride) / scaleY,
                                     )
                                 }
                                 candidates.add(RawFace(floatArrayOf(x1, y1, x2, y2), kps, sc))
@@ -617,10 +648,9 @@ class OnnxFaceEngine(
         return result
     }
 
-    private fun runInswapperWithFallbackLocked(crop128: Bitmap, latent512: FloatArray): Bitmap {
-        val result = runCatching { runInswapperLocked(crop128, latent512) }
-        val bmp = result.getOrNull()
-        if (bmp != null) return bmp
+    private fun runInswapperWithFallbackLocked(latent512: FloatArray) {
+        val result = runCatching { runInswapperLocked(latent512) }
+        if (result.isSuccess) return
 
         val err = result.exceptionOrNull()
         Log.w(TAG, "inswapper failed on $activeBackendReport (${err?.message}), falling back to XNNPACK")
@@ -630,16 +660,15 @@ class OnnxFaceEngine(
             val (s, label) = createSessionSafe(f, AiBackend.XNNPACK, dynamicShapes = false)
             swapSession = s
             activeBackendReport = "$label (fallback)"
-            return runInswapperLocked(crop128, latent512)
+            return runInswapperLocked(latent512)
         }
         throw err ?: IllegalStateException("inswapper selhal")
     }
 
-    private fun runInswapperLocked(crop128: Bitmap, latent512: FloatArray): Bitmap {
-        val session = swapSession ?: return crop128
+    private fun runInswapperLocked(latent512: FloatArray) {
+        val session = checkNotNull(swapSession)
         val size = 128
         val hw = size * size
-        crop128.getPixels(swapPixels, 0, size, 0, 0, size, size)
         val inv255 = 1f / 255f
         for (i in 0 until hw) {
             val p = swapPixels[i]
@@ -653,7 +682,7 @@ class OnnxFaceEngine(
         val sourceName = inputNames.firstOrNull { it.contains("source", ignoreCase = true) } ?: inputNames[1]
 
         createTypedTensor(session, targetName, swapBlob, longArrayOf(1, 3, 128, 128)).use { tTarget ->
-            createTypedTensor(session, sourceName, latent512, longArrayOf(1, 512)).use { tSource ->
+            createTypedTensor(session, sourceName, latent512, longArrayOf(1, 512), latentInput).use { tSource ->
                 session.run(mapOf(targetName to tTarget, sourceName to tSource)).use { res ->
                     val outTensor = res[0] as OnnxTensor
                     val out = readOutputAsFloats(outTensor)
@@ -671,10 +700,6 @@ class OnnxFaceEngine(
                     if (nanCount > hw / 20) {
                         throw IllegalStateException("inswapper output corrupted ($nanCount/$hw NaN pixels)")
                     }
-                    val bmp = swapOutBmp
-                        ?: Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { swapOutBmp = it }
-                    bmp.setPixels(swapOutPx, 0, size, 0, 0, size, size)
-                    return bmp
                 }
             }
         }

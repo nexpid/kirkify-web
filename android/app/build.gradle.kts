@@ -12,8 +12,15 @@ android {
         applicationId = "xyz.nexpid.kirkify"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "0.3.1"
+        versionCode = 32
+        versionName = "0.3.2"
+        if (providers.gradleProperty("mtkBuild").isPresent) {
+            applicationIdSuffix = ".mtk"
+            versionNameSuffix = "-mtk"
+            manifestPlaceholders["appLabel"] = "Kirkify MTK"
+        } else {
+            manifestPlaceholders["appLabel"] = "@string/app_name"
+        }
     }
 
     val keystorePath = System.getenv("KEYSTORE_PATH")
@@ -88,6 +95,7 @@ android {
 }
 
 dependencies {
+    testImplementation(libs.junit)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

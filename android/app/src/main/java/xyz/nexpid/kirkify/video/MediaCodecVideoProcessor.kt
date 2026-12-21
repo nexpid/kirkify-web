@@ -11,6 +11,7 @@ import android.net.Uri
 import xyz.nexpid.kirkify.engine.AiBackend
 import xyz.nexpid.kirkify.engine.OnnxFaceEngine
 import xyz.nexpid.kirkify.engine.SwapOptions
+import xyz.nexpid.kirkify.engine.VideoInference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -35,6 +36,7 @@ data class VideoProgress(
     val encoderName: String = "",
     val decoderName: String = "",
     val aiBackend: String = "",
+    val timings: String = "",
 )
 
 private data class DecodedFrame(
@@ -46,6 +48,7 @@ private data class SwappedFrame(
     val bitmap: Bitmap,
     val ptsUs: Long,
     val facesCount: Int,
+    val timings: String,
 )
 
 /**
@@ -163,6 +166,7 @@ object MediaCodecVideoProcessor {
 
             var processedFrames = 0
             var facesSwapped = 0
+            var timings = ""
             val startNs = System.nanoTime()
 
             // Bounded Bitmap pool (4 reusable frames) + 2 stage channels overlap decode / AI / encode
@@ -245,6 +249,8 @@ object MediaCodecVideoProcessor {
 
                 // Stage 2: ONNX Face Swap (mutates pooled Bitmap in-place, zero full-frame copy)
                 val aiJob = launch(Dispatchers.Default) {
+                    val inference = VideoInference(videoOptions.turboVideo)
+                    var frames = 0
                     try {
                         for (frame in aiChannel) {
                             currentCoroutineContext().ensureActive()
@@ -254,9 +260,10 @@ object MediaCodecVideoProcessor {
                                 options = videoOptions,
                                 backend = backend,
                                 mutateInPlace = true,
-                                isVideoFrame = true,
+                                video = inference,
+                                ptsUs = frame.ptsUs,
                             )
-                            encodeChannel.send(SwappedFrame(swapped, frame.ptsUs, count))
+                            encodeChannel.send(SwappedFrame(swapped, frame.ptsUs, count, inference.summary(++frames)))
                         }
                     } finally {
                         encodeChannel.close()
@@ -313,6 +320,7 @@ object MediaCodecVideoProcessor {
                         currentCoroutineContext().ensureActive()
                         lastPtsUs = frame.ptsUs
                         facesSwapped += frame.facesCount
+                        timings = frame.timings
 
                         var encInIdx = activeEncoder.dequeueInputBuffer(10_000L)
                         while (encInIdx < 0) {
@@ -360,6 +368,7 @@ object MediaCodecVideoProcessor {
                                     encoderName = encName,
                                     decoderName = decName,
                                     aiBackend = engine.activeBackendReport,
+                                    timings = timings,
                                 )
                             )
                         }
@@ -424,6 +433,7 @@ object MediaCodecVideoProcessor {
                 encoderName = encName,
                 decoderName = decName,
                 aiBackend = engine.activeBackendReport,
+                timings = timings,
             )
             onProgress(finalProg)
             finalProg

@@ -25,10 +25,10 @@ data class DetectedFace(
 }
 
 enum class AiBackend(val label: String, val description: String) {
-    AUTO("Auto", "Nejlepší dostupná akcelerace (GPU Vulkan / NNAPI / XNNPACK)"),
-    GPU("GPU (Vulkan)", "WebGPU přes Vulkan na mobilní GPU — nejrychlejší pro video"),
+    AUTO("Auto", "Zkusí postupně Vulkan, NNAPI a XNNPACK"),
+    GPU("GPU (Vulkan)", "WebGPU přes Vulkan. Výkon závisí na ovladači GPU."),
     NNAPI("NNAPI (NPU/GPU FP16)", "Systémové Android Neural Networks API s FP16"),
-    XNNPACK("XNNPACK (ARM CPU)", "ARM64 NEON na CPU — stabilní, pomalejší pro video"),
+    XNNPACK("XNNPACK (ARM CPU)", "ARM64 NEON na CPU. Vyzkoušej při potížích s GPU."),
     QNN("QNN (Snapdragon)", "Qualcomm Hexagon NPU (pokud je dostupný)"),
     CPU("CPU (Základní)", "Bez akcelerace (fallback)"),
 }
@@ -55,6 +55,7 @@ data class SwapOptions(
     val colorMatch: Boolean = true,
     val detSize: Int = 640,
     val detThresh: Float = 0.50f,
+    val turboVideo: Boolean = false,
     val frameStep: Int = 1,
     val videoBitrateMbps: Int = 10,
     val swapAllFaces: Boolean = true,

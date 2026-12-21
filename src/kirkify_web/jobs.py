@@ -544,6 +544,19 @@ class JobManager:
                 }[req.output_format]
                 out_path = outputs_dir / f"{job.id}_{stem}_kirkified{out_ext}"
 
+                # Pre-load sessions once before streaming frames (avoids per-frame locks/settings lookup)
+                fa, swapper = self.engine.ensure_core_loaded(
+                    ai_provider=ai_provider,
+                    det_size=det_size,
+                    det_thresh=det_thresh,
+                )
+                enh_session = (
+                    self.engine.ensure_enhancer_loaded(enhancer, ai_provider=ai_provider)
+                    if enhancer != "none"
+                    else None
+                )
+                preloaded = (fa, swapper, enh_session)
+
                 def _proc_frame(frame_bgr: np.ndarray) -> tuple[np.ndarray, int]:
                     return self.engine.swap_frame(
                         frame_bgr,
@@ -557,6 +570,9 @@ class JobManager:
                         color_match=color_match,
                         target_embeddings=target_embeddings,
                         similarity_thresh=req.similarity_thresh,
+                        mutate_in_place=True,
+                        allow_det_fallback=(det_size > 640),
+                        _preloaded=preloaded,
                     )
 
                 def _on_prog(p: dict[str, Any]) -> None:

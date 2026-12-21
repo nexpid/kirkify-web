@@ -154,6 +154,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelModelDownload(spec: ModelSpec) = app.modelManager.cancelDownload(spec)
     fun deleteModel(spec: ModelSpec) {
         app.faceEngine.unload()
+        if (spec == ModelSpec.REC_W600K_R50) {
+            app.sourceFaceRepo.clearEmbeddingCache()
+        }
         app.modelManager.deleteModel(spec)
     }
 

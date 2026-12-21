@@ -13,8 +13,11 @@ import xyz.nexpid.kirkify.engine.OnnxFaceEngine
 import xyz.nexpid.kirkify.engine.SwapOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
@@ -33,10 +36,21 @@ data class VideoProgress(
     val decoderName: String = "",
 )
 
+private data class DecodedFrame(
+    val bitmap: Bitmap,
+    val ptsUs: Long,
+)
+
+private data class SwappedFrame(
+    val bitmap: Bitmap,
+    val ptsUs: Long,
+    val facesCount: Int,
+)
+
 /**
- * Hardware-accelerated Android video pipeline using:
- *   MediaExtractor -> HW MediaCodec Decoder -> OnnxFaceEngine -> HW MediaCodec H.264 Encoder -> MediaMuxer
- * Preserves original audio track without re-encoding and uses zero temp PNG files on disk.
+ * 3-stage pipelined hardware-accelerated Android video pipeline:
+ *   [HW MediaCodec Decoder + Fast YUV->ARGB] -> [OnnxFaceEngine (in-place)] -> [Fast ARGB->YUV + HW H.264 Encoder + MediaMuxer]
+ * All 3 stages run concurrently with bounded Bitmap pooling and zero temp files on disk.
  */
 object MediaCodecVideoProcessor {
 
@@ -96,6 +110,9 @@ object MediaCodecVideoProcessor {
                 max(1, ((durationUs / 1_000_000.0 * fps) / step).toInt())
             } else 0
 
+            // Cap video detSize to 480px (1.8x faster than 640px with same accuracy on video)
+            val videoOptions = options.copy(detSize = options.detSize.coerceAtMost(480))
+
             // Configure HW Decoder
             extractor.selectTrack(videoTrackIdx)
             decoder = MediaCodec.createDecoderByType(vMime)
@@ -128,153 +145,225 @@ object MediaCodecVideoProcessor {
             var muxerAudioTrack = -1
             var muxerStarted = false
 
-            val decInfo = MediaCodec.BufferInfo()
-            val encInfo = MediaCodec.BufferInfo()
-            var inputDone = false
-            var decodeDone = false
-            var encodeDone = false
-
-            var rawFrameIdx = 0
             var processedFrames = 0
             var facesSwapped = 0
             val startNs = System.nanoTime()
-            var lastEmitNs = 0L
-            var lastPreviewNs = 0L
 
-            fun drainEncoder(endOfStream: Boolean) {
-                while (true) {
-                    val outIdx = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) 10_000L else 0L)
-                    when {
-                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                            if (!endOfStream) return
-                        }
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            check(!muxerStarted) { "Muxer již běží." }
-                            muxerVideoTrack = muxer.addTrack(encoder.outputFormat)
-                            if (audioTrackIdx >= 0 && audioFormat != null) {
-                                muxerAudioTrack = muxer.addTrack(audioFormat)
-                            }
-                            muxer.start()
-                            muxerStarted = true
-                        }
-                        outIdx >= 0 -> {
-                            val outBuf = encoder.getOutputBuffer(outIdx)
-                            if (outBuf != null && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                                if (muxerStarted && encInfo.size > 0) {
-                                    outBuf.position(encInfo.offset)
-                                    outBuf.limit(encInfo.offset + encInfo.size)
-                                    muxer.writeSampleData(muxerVideoTrack, outBuf, encInfo)
-                                }
-                            }
-                            encoder.releaseOutputBuffer(outIdx, false)
-                            if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                encodeDone = true
-                                return
-                            }
-                        }
-                    }
-                }
+            // Bounded Bitmap pool (4 reusable frames) + 2 stage channels overlap decode / AI / encode
+            val poolSize = 4
+            val freePool = Channel<Bitmap>(capacity = poolSize)
+            repeat(poolSize) {
+                freePool.trySend(Bitmap.createBitmap(rotW, rotH, Bitmap.Config.ARGB_8888))
             }
+            val aiChannel = Channel<DecodedFrame>(capacity = 2)
+            val encodeChannel = Channel<SwappedFrame>(capacity = 2)
 
-            while (!encodeDone) {
-                currentCoroutineContext().ensureActive()
+            val activeDecoder = decoder
+            val activeEncoder = encoder
+            val activeMuxer = muxer
 
-                if (!inputDone) {
-                    val inIdx = decoder.dequeueInputBuffer(10_000L)
-                    if (inIdx >= 0) {
-                        val inBuf = decoder.getInputBuffer(inIdx)!!
-                        val sampleSize = extractor.readSampleData(inBuf, 0)
-                        if (sampleSize < 0) {
-                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            decoder.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                            extractor.advance()
+            coroutineScope {
+                // Stage 1: HW Decode + fast YUV->ARGB (overlaps with AI & Encode)
+                val decodeJob = launch(Dispatchers.Default) {
+                    val decInfo = MediaCodec.BufferInfo()
+                    val decScratch = YuvScratch()
+                    var inputDone = false
+                    var decodeDone = false
+                    var rawFrameIdx = 0
+
+                    try {
+                        while (!decodeDone) {
+                            currentCoroutineContext().ensureActive()
+
+                            if (!inputDone) {
+                                val inIdx = activeDecoder.dequeueInputBuffer(5_000L)
+                                if (inIdx >= 0) {
+                                    val inBuf = activeDecoder.getInputBuffer(inIdx)!!
+                                    val sampleSize = extractor.readSampleData(inBuf, 0)
+                                    if (sampleSize < 0) {
+                                        activeDecoder.queueInputBuffer(
+                                            inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                        )
+                                        inputDone = true
+                                    } else {
+                                        activeDecoder.queueInputBuffer(
+                                            inIdx, 0, sampleSize, extractor.sampleTime, 0
+                                        )
+                                        extractor.advance()
+                                    }
+                                }
+                            }
+
+                            val outIdx = activeDecoder.dequeueOutputBuffer(decInfo, 5_000L)
+                            if (outIdx >= 0) {
+                                val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                                if (decInfo.size > 0) {
+                                    val shouldProcess = (rawFrameIdx % step) == 0
+                                    rawFrameIdx++
+                                    if (shouldProcess) {
+                                        val image = activeDecoder.getOutputImage(outIdx)
+                                        if (image != null) {
+                                            val pooled = freePool.receive()
+                                            val frameBmp = try {
+                                                YuvUtils.imageToBitmap(image, rotation, pooled, decScratch)
+                                            } finally {
+                                                image.close()
+                                            }
+                                            val evenBmp = if (frameBmp.width != outW || frameBmp.height != outH) {
+                                                val scaled = Bitmap.createScaledBitmap(frameBmp, outW, outH, true)
+                                                freePool.trySend(frameBmp)
+                                                scaled
+                                            } else frameBmp
+                                            aiChannel.send(DecodedFrame(evenBmp, decInfo.presentationTimeUs))
+                                        }
+                                    }
+                                }
+                                activeDecoder.releaseOutputBuffer(outIdx, false)
+                                if (isEos) decodeDone = true
+                            }
                         }
+                    } finally {
+                        aiChannel.close()
                     }
                 }
 
-                if (!decodeDone) {
-                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 10_000L)
-                    if (outIdx >= 0) {
-                        val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        if (decInfo.size > 0) {
-                            val shouldProcess = (rawFrameIdx % step) == 0
-                            rawFrameIdx++
-                            if (shouldProcess) {
-                                val image = decoder.getOutputImage(outIdx)
-                                if (image != null) {
-                                    val frameBmp = try {
-                                        YuvUtils.imageToBitmap(image, rotation)
-                                    } finally {
-                                        image.close()
+                // Stage 2: ONNX Face Swap (mutates pooled Bitmap in-place, zero full-frame copy)
+                val aiJob = launch(Dispatchers.Default) {
+                    try {
+                        for (frame in aiChannel) {
+                            currentCoroutineContext().ensureActive()
+                            val (swapped, count) = engine.swapFaces(
+                                bitmap = frame.bitmap,
+                                sourceEmbedding = sourceEmbedding,
+                                options = videoOptions,
+                                backend = backend,
+                                mutateInPlace = true,
+                                isVideoFrame = true,
+                            )
+                            encodeChannel.send(SwappedFrame(swapped, frame.ptsUs, count))
+                        }
+                    } finally {
+                        encodeChannel.close()
+                    }
+                }
+
+                // Stage 3: Fast ARGB->YUV + HW H.264 Encode + Muxer
+                val encodeJob = launch(Dispatchers.Default) {
+                    val encInfo = MediaCodec.BufferInfo()
+                    val encScratch = YuvScratch()
+                    var encodeDone = false
+                    var lastPtsUs = 0L
+                    var lastEmitNs = 0L
+                    var lastPreviewNs = 0L
+
+                    fun drainEncoder(endOfStream: Boolean) {
+                        while (!encodeDone) {
+                            val outIdx = activeEncoder.dequeueOutputBuffer(
+                                encInfo, if (endOfStream) 10_000L else 0L
+                            )
+                            when {
+                                outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                                    if (!endOfStream) return
+                                }
+                                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                    check(!muxerStarted) { "Muxer již běží." }
+                                    muxerVideoTrack = activeMuxer.addTrack(activeEncoder.outputFormat)
+                                    if (audioTrackIdx >= 0 && audioFormat != null) {
+                                        muxerAudioTrack = activeMuxer.addTrack(audioFormat)
                                     }
-                                    val evenBmp = if (frameBmp.width != outW || frameBmp.height != outH) {
-                                        Bitmap.createScaledBitmap(frameBmp, outW, outH, true)
-                                    } else frameBmp
-
-                                    val (swapped, count) = engine.swapFaces(
-                                        bitmap = evenBmp,
-                                        sourceEmbedding = sourceEmbedding,
-                                        options = options,
-                                        backend = backend,
-                                    )
-                                    facesSwapped += count
-
-                                    // Feed swapped frame into HW encoder
-                                    val encInIdx = encoder.dequeueInputBuffer(20_000L)
-                                    if (encInIdx >= 0) {
-                                        val encInBuf = encoder.getInputBuffer(encInIdx)!!
-                                        val bytesWritten = YuvUtils.bitmapToYuvBuffer(swapped, encInBuf, semiPlanar)
-                                        encoder.queueInputBuffer(encInIdx, 0, bytesWritten, decInfo.presentationTimeUs, 0)
+                                    activeMuxer.start()
+                                    muxerStarted = true
+                                }
+                                outIdx >= 0 -> {
+                                    val outBuf = activeEncoder.getOutputBuffer(outIdx)
+                                    if (outBuf != null && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                                        if (muxerStarted && encInfo.size > 0) {
+                                            outBuf.position(encInfo.offset)
+                                            outBuf.limit(encInfo.offset + encInfo.size)
+                                            activeMuxer.writeSampleData(muxerVideoTrack, outBuf, encInfo)
+                                        }
                                     }
-                                    processedFrames++
-
-                                    val now = System.nanoTime()
-                                    if (now - lastEmitNs >= 250_000_000L || processedFrames == 1) {
-                                        lastEmitNs = now
-                                        val elapsed = ((now - startNs) / 1e9).toFloat().coerceAtLeast(0.01f)
-                                        val fpsSpeed = processedFrames / elapsed
-                                        val pct = if (estTotalFrames > 0) {
-                                            min(0.99f, processedFrames.toFloat() / estTotalFrames)
-                                        } else 0f
-                                        val eta = if (estTotalFrames > 0 && fpsSpeed > 0.05f) {
-                                            max(0f, (estTotalFrames - processedFrames) / fpsSpeed)
-                                        } else 0f
-                                        val preview = if (now - lastPreviewNs >= 900_000_000L || processedFrames == 1) {
-                                            lastPreviewNs = now
-                                            scalePreview(swapped, 420)
-                                        } else null
-
-                                        onProgress(
-                                            VideoProgress(
-                                                progress = pct,
-                                                processedFrames = processedFrames,
-                                                totalFrames = estTotalFrames,
-                                                facesSwapped = facesSwapped,
-                                                fpsSpeed = fpsSpeed,
-                                                etaSeconds = eta,
-                                                previewFrame = preview,
-                                                encoderName = encName,
-                                                decoderName = decName,
-                                            )
-                                        )
+                                    activeEncoder.releaseOutputBuffer(outIdx, false)
+                                    if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                        encodeDone = true
+                                        return
                                     }
                                 }
                             }
                         }
-                        decoder.releaseOutputBuffer(outIdx, false)
-                        if (isEos) {
-                            decodeDone = true
-                            val encInIdx = encoder.dequeueInputBuffer(20_000L)
-                            if (encInIdx >= 0) {
-                                encoder.queueInputBuffer(encInIdx, 0, 0, decInfo.presentationTimeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            }
-                        }
                     }
+
+                    for (frame in encodeChannel) {
+                        currentCoroutineContext().ensureActive()
+                        lastPtsUs = frame.ptsUs
+                        facesSwapped += frame.facesCount
+
+                        var encInIdx = activeEncoder.dequeueInputBuffer(10_000L)
+                        while (encInIdx < 0) {
+                            currentCoroutineContext().ensureActive()
+                            drainEncoder(endOfStream = false)
+                            encInIdx = activeEncoder.dequeueInputBuffer(10_000L)
+                        }
+                        val encInBuf = activeEncoder.getInputBuffer(encInIdx)!!
+                        val bytesWritten = YuvUtils.bitmapToYuvBuffer(
+                            frame.bitmap, encInBuf, semiPlanar, encScratch
+                        )
+                        activeEncoder.queueInputBuffer(encInIdx, 0, bytesWritten, frame.ptsUs, 0)
+                        processedFrames++
+
+                        val now = System.nanoTime()
+                        if (now - lastEmitNs >= 250_000_000L || processedFrames == 1) {
+                            lastEmitNs = now
+                            val elapsed = ((now - startNs) / 1e9).toFloat().coerceAtLeast(0.01f)
+                            val fpsSpeed = processedFrames / elapsed
+                            val pct = if (estTotalFrames > 0) {
+                                min(0.99f, processedFrames.toFloat() / estTotalFrames)
+                            } else 0f
+                            val eta = if (estTotalFrames > 0 && fpsSpeed > 0.05f) {
+                                max(0f, (estTotalFrames - processedFrames) / fpsSpeed)
+                            } else 0f
+                            val preview = if (now - lastPreviewNs >= 900_000_000L || processedFrames == 1) {
+                                lastPreviewNs = now
+                                scalePreview(frame.bitmap, 420)
+                            } else null
+
+                            onProgress(
+                                VideoProgress(
+                                    progress = pct,
+                                    processedFrames = processedFrames,
+                                    totalFrames = estTotalFrames,
+                                    facesSwapped = facesSwapped,
+                                    fpsSpeed = fpsSpeed,
+                                    etaSeconds = eta,
+                                    previewFrame = preview,
+                                    encoderName = encName,
+                                    decoderName = decName,
+                                )
+                            )
+                        }
+
+                        // Return reusable Bitmap to Stage 1
+                        if (frame.bitmap.width == rotW && frame.bitmap.height == rotH) {
+                            freePool.trySend(frame.bitmap)
+                        }
+                        drainEncoder(endOfStream = false)
+                    }
+
+                    // Signal EOS to encoder and flush remaining packets
+                    var eosIdx = activeEncoder.dequeueInputBuffer(10_000L)
+                    while (eosIdx < 0) {
+                        drainEncoder(endOfStream = false)
+                        eosIdx = activeEncoder.dequeueInputBuffer(10_000L)
+                    }
+                    activeEncoder.queueInputBuffer(
+                        eosIdx, 0, 0, lastPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                    )
+                    drainEncoder(endOfStream = true)
                 }
 
-                drainEncoder(endOfStream = decodeDone)
+                decodeJob.join()
+                aiJob.join()
+                encodeJob.join()
             }
 
             // Copy original audio track directly without re-encoding
@@ -332,6 +421,7 @@ object MediaCodecVideoProcessor {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun pickEncoderColorFormat(caps: MediaCodecInfo.CodecCapabilities): Pair<Int, Boolean> {
         val fmts = caps.colorFormats.toSet()
         return when {

@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -117,35 +118,58 @@ object FaceMath {
         return m
     }
 
-    /** Warp source bitmap into an aligned square crop of [size]x[size]. */
-    fun warpFace(src: Bitmap, matrix: Matrix, size: Int): Bitmap {
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    private val maskCache = ConcurrentHashMap<Long, FloatArray>()
+    private val warpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+
+    /** Warp source bitmap into an aligned square crop of [size]x[size], optionally reusing [reuseBitmap]. */
+    fun warpFace(src: Bitmap, matrix: Matrix, size: Int, reuseBitmap: Bitmap? = null): Bitmap {
+        val out = if (
+            reuseBitmap != null &&
+            reuseBitmap.isMutable &&
+            reuseBitmap.width == size &&
+            reuseBitmap.height == size &&
+            reuseBitmap.config == Bitmap.Config.ARGB_8888
+        ) {
+            reuseBitmap
+        } else {
+            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        }
         val canvas = Canvas(out)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        canvas.drawBitmap(src, matrix, paint)
+        canvas.drawColor(Color.BLACK)
+        canvas.drawBitmap(src, matrix, warpPaint)
         return out
     }
 
-    /** Build a smooth feathered elliptical alpha mask in [0..1] for seamless paste-back. */
+    /** Build (cached) smooth feathered elliptical alpha mask in [0..1] for seamless paste-back. */
     fun createFeatheredMask(size: Int, feather: Float): FloatArray {
+        val featherMilli = (feather.coerceIn(0.03f, 0.42f) * 1000f).roundToInt()
+        val key = (size.toLong() shl 32) or (featherMilli.toLong() and 0xFFFFFFFFL)
+        maskCache[key]?.let { return it }
+
         val mask = FloatArray(size * size)
         val center = size / 2f
-        val f = feather.coerceIn(0.03f, 0.42f)
+        val f = featherMilli / 1000f
         val inner = (0.5f - f).coerceAtLeast(0.08f)
         val outer = 0.495f
         val span = (outer - inner).coerceAtLeast(0.04f)
+        val invSize = 1f / size
+        val invSpan = 1f / span
 
         for (y in 0 until size) {
-            val dy = (y + 0.5f - center) / size
+            val dy = (y + 0.5f - center) * invSize
+            val dySq = dy * dy
+            val rowOff = y * size
             for (x in 0 until size) {
-                val dx = (x + 0.5f - center) / size
-                val r = sqrt(dx * dx + dy * dy)
-                val t = ((outer - r) / span).coerceIn(0f, 1f)
+                val dx = (x + 0.5f - center) * invSize
+                val r = sqrt(dx * dx + dySq)
+                var t = (outer - r) * invSpan
+                if (t < 0f) t = 0f else if (t > 1f) t = 1f
                 // Smoothstep curve removes visible ring edges
-                val smooth = t * t * (3f - 2f * t)
-                mask[y * size + x] = smooth
+                mask[rowOff + x] = t * t * (3f - 2f * t)
             }
         }
+        if (maskCache.size > 32) maskCache.clear()
+        maskCache[key] = mask
         return mask
     }
 
@@ -238,10 +262,10 @@ object FaceMath {
                     val i01 = i00 + size
                     val i11 = i01 + 1
 
-                    val alpha = (
+                    var alpha =
                         mask[i00] * w00 + mask[i10] * w10 + mask[i01] * w01 + mask[i11] * w11
-                        ).coerceIn(0f, 1f)
                     if (alpha > 0.004f) {
+                        if (alpha > 1f) alpha = 1f
                         val p00 = cropPixels[i00]
                         val p10 = cropPixels[i10]
                         val p01 = cropPixels[i01]
@@ -262,9 +286,12 @@ object FaceMath {
 
                         val orig = roiPixels[idx]
                         val invA = 1f - alpha
-                        val nr = toByteChannel(sr * alpha + ((orig shr 16) and 0xFF) * invA)
-                        val ng = toByteChannel(sg * alpha + ((orig shr 8) and 0xFF) * invA)
-                        val nb = toByteChannel(sb * alpha + (orig and 0xFF) * invA)
+                        var nr = (sr * alpha + ((orig shr 16) and 0xFF) * invA + 0.5f).toInt()
+                        var ng = (sg * alpha + ((orig shr 8) and 0xFF) * invA + 0.5f).toInt()
+                        var nb = (sb * alpha + (orig and 0xFF) * invA + 0.5f).toInt()
+                        if (nr < 0) nr = 0 else if (nr > 255) nr = 255
+                        if (ng < 0) ng = 0 else if (ng > 255) ng = 255
+                        if (nb < 0) nb = 0 else if (nb > 255) nb = 255
                         roiPixels[idx] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
                     }
                 }
@@ -312,17 +339,25 @@ object FaceMath {
         var rrV = 0.0; var rgV = 0.0; var rbV = 0.0
         for (y in 0 until size) {
             val dy = y - c
+            val dySq = dy * dy
+            val rowOff = y * size
             for (x in 0 until size) {
                 val dx = x - c
-                if (dx * dx + dy * dy <= radSq) {
-                    val sp = sPx[y * size + x]
-                    val rp = rPx[y * size + x]
-                    srV += (((sp shr 16) and 0xFF) - srM).pow(2)
-                    sgV += (((sp shr 8) and 0xFF) - sgM).pow(2)
-                    sbV += ((sp and 0xFF) - sbM).pow(2)
-                    rrV += (((rp shr 16) and 0xFF) - rrM).pow(2)
-                    rgV += (((rp shr 8) and 0xFF) - rgM).pow(2)
-                    rbV += ((rp and 0xFF) - rbM).pow(2)
+                if (dx * dx + dySq <= radSq) {
+                    val sp = sPx[rowOff + x]
+                    val rp = rPx[rowOff + x]
+                    val dsr = ((sp shr 16) and 0xFF) - srM
+                    val dsg = ((sp shr 8) and 0xFF) - sgM
+                    val dsb = (sp and 0xFF) - sbM
+                    val drr = ((rp shr 16) and 0xFF) - rrM
+                    val drg = ((rp shr 8) and 0xFF) - rgM
+                    val drb = (rp and 0xFF) - rbM
+                    srV += dsr * dsr
+                    sgV += dsg * dsg
+                    sbV += dsb * dsb
+                    rrV += drr * drr
+                    rgV += drg * drg
+                    rbV += drb * drb
                 }
             }
         }
@@ -330,8 +365,7 @@ object FaceMath {
         val gRatio = (sqrt(rgV / count) / (sqrt(sgV / count) + 1e-3)).coerceIn(0.78, 1.28)
         val bRatio = (sqrt(rbV / count) / (sqrt(sbV / count) + 1e-3)).coerceIn(0.78, 1.28)
 
-        val outPx = IntArray(n)
-        val inv = 1f - strength
+        val inv = 1.0 - strength
         for (i in 0 until n) {
             val p = sPx[i]
             val r = (p shr 16) and 0xFF
@@ -340,13 +374,20 @@ object FaceMath {
             val mr = (r - srM) * rRatio + rrM
             val mg = (g - sgM) * gRatio + rgM
             val mb = (b - sbM) * bRatio + rbM
-            val nr = toByteChannel(r * inv + mr * strength)
-            val ng = toByteChannel(g * inv + mg * strength)
-            val nb = toByteChannel(b * inv + mb * strength)
-            outPx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+            var nr = (r * inv + mr * strength + 0.5).toInt()
+            var ng = (g * inv + mg * strength + 0.5).toInt()
+            var nb = (b * inv + mb * strength + 0.5).toInt()
+            if (nr < 0) nr = 0 else if (nr > 255) nr = 255
+            if (ng < 0) ng = 0 else if (ng > 255) ng = 255
+            if (nb < 0) nb = 0 else if (nb > 255) nb = 255
+            sPx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
         }
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        out.setPixels(outPx, 0, size, 0, 0, size, size)
+        val out = if (swapped.isMutable && swapped.config == Bitmap.Config.ARGB_8888) {
+            swapped
+        } else {
+            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        }
+        out.setPixels(sPx, 0, size, 0, 0, size, size)
         return out
     }
 
@@ -406,7 +447,11 @@ object FaceMath {
             val nb = toByteChannel((ep and 0xFF) * a + (bp and 0xFF) * inv)
             ePx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
         }
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val out = if (enhanced.isMutable && enhanced.config == Bitmap.Config.ARGB_8888) {
+            enhanced
+        } else {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        }
         out.setPixels(ePx, 0, w, 0, 0, w, h)
         return out
     }

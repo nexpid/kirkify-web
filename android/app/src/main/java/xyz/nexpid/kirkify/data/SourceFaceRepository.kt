@@ -42,8 +42,66 @@ class SourceFaceRepository(
 ) {
     private val facesDir = File(context.filesDir, "faces").apply { mkdirs() }
     private val metaFile = File(facesDir, "library.json")
+    private val embCacheFile = File(facesDir, "embeddings_cache_v1.json")
     private val hdKirkIds = setOf("kirk_0", "kirk_3", "kirk_5", "kirk_7")
     private val embeddingCache = mutableMapOf<String, List<DetectedFace>>()
+    private var diskEmbeddingsLoaded = false
+
+    private fun loadDiskEmbeddingsIfNeeded() {
+        if (diskEmbeddingsLoaded) return
+        diskEmbeddingsLoaded = true
+        if (!embCacheFile.exists()) return
+        runCatching {
+            val root = JSONObject(embCacheFile.readText())
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val arr = root.getJSONArray(id)
+                val faces = buildList {
+                    for (i in 0 until arr.length()) {
+                        val embArr = arr.getJSONArray(i)
+                        val emb = FloatArray(embArr.length()) { k -> embArr.getDouble(k).toFloat() }
+                        add(
+                            DetectedFace(
+                                index = i,
+                                bbox = floatArrayOf(0f, 0f, 0f, 0f),
+                                bboxNorm = floatArrayOf(0f, 0f, 0f, 0f),
+                                kps = Array(5) { floatArrayOf(0f, 0f) },
+                                score = 1f,
+                                embedding = emb,
+                                thumbnail = null,
+                            )
+                        )
+                    }
+                }
+                if (faces.isNotEmpty()) {
+                    embeddingCache[id] = faces
+                }
+            }
+        }
+    }
+
+    private fun persistDiskEmbeddings() {
+        runCatching {
+            val root = JSONObject()
+            for ((id, faces) in embeddingCache) {
+                val arr = JSONArray()
+                for (f in faces) {
+                    val emb = f.embedding ?: continue
+                    val embArr = JSONArray()
+                    for (v in emb) embArr.put(v.toDouble())
+                    arr.put(embArr)
+                }
+                if (arr.length() > 0) root.put(id, arr)
+            }
+            embCacheFile.writeText(root.toString())
+        }
+    }
+
+    fun clearEmbeddingCache() {
+        embeddingCache.clear()
+        runCatching { embCacheFile.delete() }
+    }
 
     fun listAll(): Pair<List<SourceFaceItem>, List<SourceFaceItem>> {
         val customs = loadCustomItems()
@@ -126,6 +184,7 @@ class SourceFaceRepository(
         val target = items.firstOrNull { it.id == id } ?: return
         target.filePath?.let { File(it).delete() }
         embeddingCache.remove(id)
+        persistDiskEmbeddings()
         saveCustomItems(items.filterNot { it.id == id })
     }
 
@@ -198,6 +257,7 @@ class SourceFaceRepository(
     }
 
     private suspend fun getOrDetectFaces(item: SourceFaceItem, backend: AiBackend): List<DetectedFace> {
+        loadDiskEmbeddingsIfNeeded()
         embeddingCache[item.id]?.let { return it }
         val bmp = loadBitmap(item, maxDim = 960)
         val faces = engine.detectFaces(
@@ -208,6 +268,7 @@ class SourceFaceRepository(
             includeThumbnails = false,
         )
         embeddingCache[item.id] = faces
+        withContext(Dispatchers.IO) { persistDiskEmbeddings() }
         return faces
     }
 }

@@ -159,7 +159,17 @@ class HardwareManager:
         mode: AIProviderMode = caps.recommended_mode if requested == "auto" else requested
 
         if mode == "cuda" and caps.supported_modes.get("cuda"):
-            return (["CUDAExecutionProvider", "CPUExecutionProvider"], 0, "cuda")
+            return (
+                [
+                    (
+                        "CUDAExecutionProvider",
+                        {"arena_extend_strategy": "kSameAsRequested"},
+                    ),
+                    "CPUExecutionProvider",
+                ],
+                0,
+                "cuda",
+            )
         if mode == "openvino_gpu" and caps.supported_modes.get("openvino_gpu"):
             return (
                 [("OpenVINOExecutionProvider", {"device_type": "GPU"}), "CPUExecutionProvider"],
@@ -334,7 +344,7 @@ class HardwareManager:
         if accel == "nvenc":
             out_args = [
                 "-c:v", chosen,
-                "-preset", "p5",
+                "-preset", "p4",
                 "-rc", "vbr",
                 "-cq", str(crf),
                 "-pix_fmt", "yuv420p",
@@ -363,7 +373,7 @@ class HardwareManager:
         else:
             out_args = [
                 "-c:v", chosen,
-                "-preset", "medium",
+                "-preset", "fast",
                 "-crf", str(crf),
                 "-pix_fmt", "yuv420p",
             ]

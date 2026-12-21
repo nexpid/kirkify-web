@@ -15,9 +15,58 @@ import cv2
 import numpy as np
 
 from .config import AIProviderMode, AppConfig, EnhancerMode
-from .enhancer import ONNXFaceEnhancer, create_feathered_mask
+from .enhancer import (
+    ONNXFaceEnhancer,
+    create_feathered_mask,
+    match_crop_color_lab,
+    paste_back_roi,
+)
 from .hardware import HardwareManager
 from .models import ModelManager
+
+
+_ARCFACE_112_DST = np.array(
+    [
+        [38.2946, 51.6963],
+        [73.5318, 51.5014],
+        [56.0252, 71.7366],
+        [41.5493, 92.3655],
+        [70.7299, 92.2041],
+    ],
+    dtype=np.float32,
+)
+
+
+def _estimate_similarity_2d(src_pts: np.ndarray, dst_pts: np.ndarray) -> np.ndarray:
+    """Fast closed-form 2D similarity transform (Umeyama without reflection), zero skimage overhead."""
+    src = np.asarray(src_pts, dtype=np.float64).reshape(5, 2)
+    dst = np.asarray(dst_pts, dtype=np.float64).reshape(5, 2)
+    src_mean = src.mean(axis=0)
+    dst_mean = dst.mean(axis=0)
+    s = src - src_mean
+    d = dst - dst_mean
+    den = float(np.sum(s * s))
+    if den < 1e-8:
+        den = 1e-8
+    a = float(np.sum(s[:, 0] * d[:, 0] + s[:, 1] * d[:, 1])) / den
+    b = float(np.sum(s[:, 0] * d[:, 1] - s[:, 1] * d[:, 0])) / den
+    tx = dst_mean[0] - (a * src_mean[0] - b * src_mean[1])
+    ty = dst_mean[1] - (b * src_mean[0] + a * src_mean[1])
+    return np.array([[a, -b, tx], [b, a, ty]], dtype=np.float32)
+
+
+def _fast_norm_crop2(img_bgr: np.ndarray, kps: np.ndarray, image_size: int = 128) -> tuple[np.ndarray, np.ndarray]:
+    if image_size % 112 == 0:
+        ratio = float(image_size) / 112.0
+        diff_x = 0.0
+    else:
+        ratio = float(image_size) / 128.0
+        diff_x = 8.0 * ratio
+    dst = _ARCFACE_112_DST * ratio
+    dst[:, 0] += diff_x
+    M = _estimate_similarity_2d(kps, dst)
+    warped = cv2.warpAffine(img_bgr, M, (image_size, image_size), borderValue=0.0)
+    return warped, M
 
 
 @dataclass
@@ -190,11 +239,13 @@ class KirkifyEngine:
         self.models = models
 
         self._lock = threading.RLock()
-        self._inference_lock = threading.RLock()
+        self._det_lock = threading.RLock()
+        self._swap_lock = threading.RLock()
 
         self._face_analysis: Any | None = None
         self._swapper: Any | None = None
         self._enhancer: ONNXFaceEnhancer | None = None
+        self._latent_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
         self._loaded_provider_key: tuple[str, int, float] | None = None
         self._loaded_enhancer_key: tuple[str, str] | None = None
@@ -206,6 +257,7 @@ class KirkifyEngine:
             self._face_analysis = None
             self._swapper = None
             self._enhancer = None
+            self._latent_cache.clear()
             self._loaded_provider_key = None
             self._loaded_enhancer_key = None
             self._active_ai_mode = "unloaded"
@@ -301,9 +353,11 @@ class KirkifyEngine:
         det_thresh: float,
         mode_label: str,
     ) -> tuple[Any, Any, str]:
+        # Only load detection + recognition (skipping unused 2d106det, 1k3d68, genderage models)
         fa = FaceAnalysis(
             name="buffalo_l",
             root=str(self.config.insightface_dir),
+            allowed_modules=["detection", "recognition"],
             providers=providers,
         )
         fa.prepare(ctx_id=ctx_id, det_size=(det_size, det_size), det_thresh=det_thresh)
@@ -374,6 +428,81 @@ class KirkifyEngine:
             pass
         return report
 
+    def _detect_faces_fast(
+        self,
+        fa: Any,
+        img_bgr: np.ndarray,
+        need_embeddings: bool,
+    ) -> list[Any]:
+        """Run detection (and optionally recognition only when embeddings are actually needed)."""
+        if need_embeddings:
+            with self._det_lock:
+                return fa.get(img_bgr)
+
+        from insightface.app.common import Face  # type: ignore
+
+        with self._det_lock:
+            bboxes, kpss = fa.det_model.detect(img_bgr, max_num=0, metric="default")
+        if bboxes is None or bboxes.shape[0] == 0:
+            return []
+        faces = []
+        for i in range(bboxes.shape[0]):
+            bbox = bboxes[i, 0:4]
+            det_score = float(bboxes[i, 4])
+            kps = kpss[i] if kpss is not None else None
+            faces.append(Face(bbox=bbox, kps=kps, det_score=det_score))
+        return faces
+
+    def _get_projected_latent(self, swapper: Any, source_face: Any) -> np.ndarray:
+        emb = np.asarray(source_face.normed_embedding, dtype=np.float32).reshape(1, -1)
+        key = id(source_face)
+        cached = self._latent_cache.get(key)
+        if cached is not None and np.array_equal(cached[0], emb):
+            return cached[1]
+        latent = np.dot(emb, swapper.emap)
+        norm = float(np.linalg.norm(latent))
+        if norm > 1e-6:
+            latent = latent / norm
+        latent = np.ascontiguousarray(latent, dtype=np.float32)
+        if len(self._latent_cache) > 32:
+            self._latent_cache.clear()
+        self._latent_cache[key] = (emb.copy(), latent)
+        return latent
+
+    def _run_swapper_crop(
+        self,
+        swapper: Any,
+        img_bgr: np.ndarray,
+        face: Any,
+        source_face: Any,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Run INSwapper on aligned 128x128 crop returning (swapped_crop, orig_crop, affine_M)."""
+        input_size = int(swapper.input_size[0])
+        aimg, M = _fast_norm_crop2(img_bgr, face.kps, input_size)
+        if hasattr(swapper, "session") and hasattr(swapper, "emap"):
+            blob = cv2.dnn.blobFromImage(
+                aimg,
+                1.0 / swapper.input_std,
+                swapper.input_size,
+                (swapper.input_mean, swapper.input_mean, swapper.input_mean),
+                swapRB=True,
+            )
+            latent = self._get_projected_latent(swapper, source_face)
+            with self._swap_lock:
+                pred = swapper.session.run(
+                    swapper.output_names,
+                    {swapper.input_names[0]: blob, swapper.input_names[1]: latent},
+                )[0]
+            img_fake = pred[0]
+            np.multiply(img_fake, 255.0, out=img_fake)
+            np.clip(img_fake, 0.0, 255.0, out=img_fake)
+            bgr_fake = np.ascontiguousarray(img_fake.astype(np.uint8)[::-1].transpose(1, 2, 0))
+            return bgr_fake, aimg, M
+
+        with self._swap_lock:
+            bgr_fake, M = swapper.get(img_bgr, face, source_face, paste_back=False)
+        return bgr_fake, aimg, M
+
     def detect_faces_raw(
         self,
         img_bgr: np.ndarray,
@@ -384,14 +513,12 @@ class KirkifyEngine:
         fa, _ = self.ensure_core_loaded(
             ai_provider=ai_provider, det_size=det_size, det_thresh=det_thresh
         )
-        with self._inference_lock:
-            faces = fa.get(img_bgr)
+        faces = self._detect_faces_fast(fa, img_bgr, need_embeddings=True)
         if not faces and det_size is not None and int(det_size) != 640:
             fa_640, _ = self.ensure_core_loaded(
                 ai_provider=ai_provider, det_size=640, det_thresh=det_thresh
             )
-            with self._inference_lock:
-                faces = fa_640.get(img_bgr)
+            faces = self._detect_faces_fast(fa_640, img_bgr, need_embeddings=True)
         # Sort left-to-right by x1 for stable indexing
         faces.sort(key=lambda f: (float(f.bbox[0]), float(f.bbox[1])))
         return faces
@@ -444,26 +571,31 @@ class KirkifyEngine:
         selected_face_indices: list[int] | None = None,
         target_embeddings: list[np.ndarray] | None = None,
         similarity_thresh: float = 0.36,
+        mutate_in_place: bool = False,
+        allow_det_fallback: bool = True,
+        _preloaded: tuple[Any, Any, ONNXFaceEnhancer | None] | None = None,
     ) -> tuple[np.ndarray, int]:
         """Swap faces on a single BGR frame. Returns (output_bgr, swapped_count)."""
-        fa, swapper = self.ensure_core_loaded(
-            ai_provider=ai_provider, det_size=det_size, det_thresh=det_thresh
-        )
-        enhancer = (
-            self.ensure_enhancer_loaded(enhancer_mode, ai_provider=ai_provider)
-            if enhancer_mode != "none"
-            else None
-        )
+        if _preloaded is not None:
+            fa, swapper, enhancer = _preloaded
+        else:
+            fa, swapper = self.ensure_core_loaded(
+                ai_provider=ai_provider, det_size=det_size, det_thresh=det_thresh
+            )
+            enhancer = (
+                self.ensure_enhancer_loaded(enhancer_mode, ai_provider=ai_provider)
+                if enhancer_mode != "none"
+                else None
+            )
 
-        with self._inference_lock:
-            faces = fa.get(frame_bgr)
+        need_embeddings = bool(target_embeddings)
+        faces = self._detect_faces_fast(fa, frame_bgr, need_embeddings=need_embeddings)
         # Fallback to standard 640x640 detection if non-standard det_size missed all faces
-        if not faces and det_size is not None and int(det_size) != 640:
+        if not faces and allow_det_fallback and det_size is not None and int(det_size) != 640:
             fa_640, _ = self.ensure_core_loaded(
                 ai_provider=ai_provider, det_size=640, det_thresh=det_thresh
             )
-            with self._inference_lock:
-                faces = fa_640.get(frame_bgr)
+            faces = self._detect_faces_fast(fa_640, frame_bgr, need_embeddings=need_embeddings)
         faces.sort(key=lambda f: (float(f.bbox[0]), float(f.bbox[1])))
         if not faces:
             return frame_bgr, 0
@@ -488,26 +620,21 @@ class KirkifyEngine:
         if not chosen_faces:
             return frame_bgr, 0
 
-        res = frame_bgr.copy()
+        res = frame_bgr if mutate_in_place else frame_bgr.copy()
+        swap_feather = max(0.08, float(mask_feather))
         for face in chosen_faces:
-            before_face = res.copy()
-            with self._inference_lock:
-                swapped = swapper.get(res, face, source_face, paste_back=True)
-            if not isinstance(swapped, np.ndarray):
-                swapped = np.asarray(swapped, dtype=np.uint8)
+            bgr_fake, orig_crop, affine_m = self._run_swapper_crop(
+                swapper, res, face, source_face
+            )
             if color_match:
-                swapped = match_face_color_lab(swapped, before_face, face.bbox)
+                bgr_fake = match_crop_color_lab(bgr_fake, orig_crop, strength=0.50)
+            paste_back_roi(res, bgr_fake, affine_m, feather=swap_feather)
             if enhancer is not None and enhancer_blend > 0.0:
-                swapped = enhancer.enhance_face(
-                    swapped,
+                enhancer.enhance_face(
+                    res,
                     face.kps,
                     blend=enhancer_blend,
                     feather=mask_feather,
                 )
-            elif mask_feather > 0.0:
-                swapped = blend_with_soft_face_mask(
-                    swapped, before_face, face.bbox, feather=mask_feather
-                )
-            res = swapped
 
         return res, len(chosen_faces)

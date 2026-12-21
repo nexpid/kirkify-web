@@ -568,6 +568,12 @@ fun StudioScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                } else if (st.isVideo && settings.useEnhancer && enhancerReady) {
+                    Text(
+                        "Tip: GFPGAN běží na mobilním CPU a výrazně zpomaluje video. Pro rychlý render zvol Rychlá (nebo vyšší Frame step).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 // Collapsible Advanced Settings

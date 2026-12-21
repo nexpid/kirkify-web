@@ -152,16 +152,17 @@ def extract_video_frame(
     return img
 
 
-def _read_exact(stream: Any, size: int) -> bytes:
-    chunks: list[bytes] = []
-    remaining = size
-    while remaining > 0:
-        chunk = stream.read(remaining)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        remaining -= len(chunk)
-    return b"".join(chunks)
+def _read_exact_frame(stream: Any, size: int) -> bytearray | None:
+    """Read exactly `size` bytes directly into a writable bytearray (zero extra copy)."""
+    buf = bytearray(size)
+    view = memoryview(buf)
+    offset = 0
+    while offset < size:
+        n = stream.readinto(view[offset:])
+        if not n:
+            return None
+        offset += n
+    return buf
 
 
 def _encode_preview_jpg_b64(frame_bgr: np.ndarray, max_width: int = 480) -> str:
@@ -416,7 +417,7 @@ def _run_streaming_attempt(
         nonlocal processed_count, faces_total, frames_with_faces, last_emit, last_preview
         fut = inflight.popleft()
         out_frame, swapped_n = fut.result()
-        enc_proc.stdin.write(out_frame.tobytes())  # type: ignore[union-attr]
+        enc_proc.stdin.write(memoryview(np.ascontiguousarray(out_frame)))  # type: ignore[union-attr]
         processed_count += 1
         if swapped_n > 0:
             frames_with_faces += 1
@@ -460,11 +461,11 @@ def _run_streaming_attempt(
                 if cancel_event and cancel_event.is_set():
                     raise InterruptedError("Úloha byla zrušena uživatelem.")
 
-                raw = _read_exact(dec_proc.stdout, frame_bytes)
-                if len(raw) < frame_bytes:
+                raw_buf = _read_exact_frame(dec_proc.stdout, frame_bytes)
+                if raw_buf is None:
                     break
 
-                frame = np.frombuffer(raw, dtype=np.uint8).reshape((even_h, even_w, 3)).copy()
+                frame = np.frombuffer(raw_buf, dtype=np.uint8).reshape((even_h, even_w, 3))
                 inflight.append(pool.submit(frame_processor, frame))
                 if len(inflight) >= max_inflight:
                     _drain_one()

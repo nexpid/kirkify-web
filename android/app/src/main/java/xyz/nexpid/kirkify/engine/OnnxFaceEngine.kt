@@ -405,9 +405,11 @@ class OnnxFaceEngine(
         }
     }
 
-    private val halfFile get() = File(context.cacheDir, "inswapper_fp16.onnx")
+    private val halfFile get() = File(context.cacheDir, "inswapper_fp16_${Fp16Weights.HASH.take(8)}.onnx")
+    private val legacyHalfFile get() = File(context.cacheDir, "inswapper_fp16.onnx")
 
     private suspend fun halfCandidate(source: File): File {
+        legacyHalfFile.delete()
         val target = halfFile
         if (target.length() == Fp16Weights.BYTES) return target
         check(android.os.StatFs(context.cacheDir.absolutePath).availableBytes > Fp16Weights.BYTES + 64L * 1024 * 1024) {
@@ -430,13 +432,14 @@ class OnnxFaceEngine(
     internal suspend fun discardCandidate() = withContext(Dispatchers.IO) {
         mutex.withLock {
             halfFile.delete()
+            legacyHalfFile.delete()
             probePrefs.edit().clear().apply()
         }
     }
 
     private val probePrefs by lazy { context.getSharedPreferences("ort_probe", Context.MODE_PRIVATE) }
     private val probeKey by lazy {
-        "${android.os.Build.FINGERPRINT}:${env.version}:${xyz.nexpid.kirkify.BuildConfig.VERSION_CODE}:${CpuPlan.threads}"
+        "${android.os.Build.FINGERPRINT}:${env.version}:${xyz.nexpid.kirkify.BuildConfig.VERSION_CODE}:${CpuPlan.threads}:${Fp16Weights.HASH.take(8)}"
     }
 
     private suspend fun probeLocked(
@@ -486,8 +489,7 @@ class OnnxFaceEngine(
                     backend != AiBackend.CPU && !profiler.hasProvider(required.name) -> "Akcelerace nepotvrzena"
                     else -> null
                 }
-                results += BackendResult(backend, if (reason == null) times.sorted()[1] else null,
-                    reason, "$swapNodes\n$quality")
+                results += BackendResult(backend, times.sorted()[1], reason, "$swapNodes\n$quality")
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
@@ -501,9 +503,9 @@ class OnnxFaceEngine(
             }
         }
         currentCoroutineContext().ensureActive()
-        if (results.none { it.backend == AiBackend.GPU_FP16 && it.nanos != null }) halfFile.delete()
+        if (results.none { it.backend == AiBackend.GPU_FP16 && it.passed }) halfFile.delete()
         val state = BenchmarkState(results = results)
-        val passed = results.filter { it.nanos != null && it.backend != AiBackend.NNAPI }.map { it.backend.name }
+        val passed = results.filter { it.passed && it.backend != AiBackend.NNAPI }.map { it.backend.name }
         probePrefs.edit().putString(probeKey, state.fastest?.backend?.name ?: "CPU")
             .putStringSet("$probeKey:passed", passed.toSet()).apply()
         onProgress(state)

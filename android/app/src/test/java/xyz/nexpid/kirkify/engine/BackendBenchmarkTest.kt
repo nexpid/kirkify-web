@@ -48,4 +48,13 @@ class BackendBenchmarkTest {
         val state = BenchmarkState(results = listOf(BackendResult(AiBackend.NNAPI, 1), BackendResult(AiBackend.CPU, 5)))
         assertEquals(AiBackend.CPU, state.fastest?.backend)
     }
+
+    @Test fun rejectedTimedBackendNeverWins() {
+        val state = BenchmarkState(results = listOf(
+            BackendResult(AiBackend.GPU_FP16, 10, reason = "SSIM pod 0,96"),
+            BackendResult(AiBackend.CPU, 100),
+        ))
+        assertEquals(AiBackend.CPU, state.fastest?.backend)
+        assertFalse(state.results.first().passed)
+    }
 }

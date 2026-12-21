@@ -89,7 +89,7 @@ if __name__ == "__main__":
     cli.add_argument("converted")
     args = cli.parse_args()
     src = opened(args.original, "e4a3f08c753cb72d04e10aa0f7dbe3deebbf39567d4ead6dce08e98aa49e16af")
-    dst = opened(args.converted, "0df7a5371e6a827ff5969e508209a62f06e1d33a8be4a3fb4e5da795acf2fa33")
+    dst = opened(args.converted, "a53bb735e0659231a04eaae736bcf310ae3e474f70d4ab9235199641e89be826")
     x = i = 0
     for left, right in zip(tensors(src), tensors(dst), strict=True):
         name, dtype, y, end = left

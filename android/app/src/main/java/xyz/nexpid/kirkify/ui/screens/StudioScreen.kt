@@ -7,10 +7,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,8 +79,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -91,6 +95,7 @@ import xyz.nexpid.kirkify.engine.QualityPreset
 import xyz.nexpid.kirkify.service.VideoJobStatus
 import xyz.nexpid.kirkify.ui.MainViewModel
 import xyz.nexpid.kirkify.ui.components.FaceOverlayImage
+import xyz.nexpid.kirkify.ui.components.LightboxRequest
 import xyz.nexpid.kirkify.ui.components.sourceThumbnail
 import kotlin.math.roundToInt
 
@@ -100,6 +105,7 @@ fun StudioScreen(
     viewModel: MainViewModel,
     onNavigateToModels: () -> Unit,
     onNavigateToFaces: () -> Unit,
+    onOpenLightbox: (LightboxRequest) -> Unit,
 ) {
     val ctx = LocalContext.current
     val st by viewModel.studio.collectAsState()
@@ -352,7 +358,16 @@ fun StudioScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 360.dp)
-                                    .clip(RoundedCornerShape(22.dp)),
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .clickable {
+                                        onOpenLightbox(
+                                            LightboxRequest.RenderedImage(
+                                                bitmap = st.previewBitmap!!,
+                                                title = "Preview",
+                                                subtitle = st.previewMeta.takeIf { it.isNotBlank() },
+                                            )
+                                        )
+                                    },
                                 contentScale = ContentScale.Fit,
                             )
                         } else {
@@ -511,6 +526,7 @@ fun StudioScreen(
                             item = item,
                             active = active,
                             onClick = { viewModel.toggleSourceSelection(item.id, 0) },
+                            onLongClick = { onOpenLightbox(LightboxRequest.Source(item)) },
                         )
                     }
                 }
@@ -832,7 +848,17 @@ fun StudioScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 360.dp)
-                            .clip(RoundedCornerShape(20.dp)),
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable {
+                                onOpenLightbox(
+                                    LightboxRequest.RenderedImage(
+                                        bitmap = outBmp,
+                                        title = "Kirknutý obrázek",
+                                        subtitle = if (st.imageSaved) "Uloženo do galerie" else null,
+                                        shareFile = st.outputImageFile,
+                                    )
+                                )
+                            },
                         contentScale = ContentScale.Fit,
                     )
                     st.outputImageFile?.let { file ->
@@ -966,13 +992,16 @@ fun StudioScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuickSourceTile(
     item: SourceFaceItem,
     active: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val thumb by sourceThumbnail(item)
+    val haptic = LocalHapticFeedback.current
 
     Box(
         modifier = Modifier
@@ -984,7 +1013,13 @@ private fun QuickSourceTile(
                 color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                 shape = RoundedCornerShape(20.dp),
             )
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                },
+            ),
     ) {
         thumb?.let {
             Image(

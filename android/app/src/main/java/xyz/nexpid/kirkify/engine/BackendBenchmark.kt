@@ -1,7 +1,10 @@
 package xyz.nexpid.kirkify.engine
 
-/** Measure only the swapper. A missing time is never eligible for recommendation. */
-data class BackendResult(val backend: AiBackend, val nanos: Long? = null, val reason: String? = null, val nodes: String? = null)
+/** Measure only the swapper. A missing time or rejection reason is never eligible for recommendation. */
+data class BackendResult(val backend: AiBackend, val nanos: Long? = null, val reason: String? = null, val nodes: String? = null) {
+    val passed: Boolean
+        get() = reason == null && (nanos ?: 0) > 0
+}
 
 data class BenchmarkState(
     val running: AiBackend? = null,
@@ -10,7 +13,7 @@ data class BenchmarkState(
 ) {
     val fastest: BackendResult?
         get() = if (running != null || message != null) null else
-            results.filter { it.backend != AiBackend.NNAPI && (it.nanos ?: 0) > 0 }.minByOrNull { it.nanos!! }
+            results.filter { it.backend != AiBackend.NNAPI && it.passed }.minByOrNull { it.nanos!! }
 }
 
 internal object BackendBenchmark {

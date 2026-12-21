@@ -152,8 +152,11 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     ) { Text(if (swapReady) "Porovnat rychlost" else "Pro test stáhni INSwapper a detektor") }
                 }
                 benchmark.results.forEach { result ->
-                    val time = result.nanos?.let { "%.1f ms".format(it / 1e6) } ?: result.reason
-                    Text("${result.backend.label} • $time", style = MaterialTheme.typography.bodySmall)
+                    val summary = listOfNotNull(
+                        result.nanos?.let { "%.1f ms".format(it / 1e6) },
+                        result.reason,
+                    ).joinToString(" • ")
+                    Text("${result.backend.label} • $summary", style = MaterialTheme.typography.bodySmall)
                     result.nodes?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
                 benchmark.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

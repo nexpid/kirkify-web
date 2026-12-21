@@ -21,49 +21,79 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build:
     name: Build & Release APKs
     runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-sha-${{ github.sha }}
+      cancel-in-progress: false
     defaults:
       run:
         working-directory: android
 
     steps:
-      - name: Try reusing existing APKs from main (on tag)
+      - name: Check for existing APKs built for this commit
         id: reuse
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name != 'pull_request'
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
         run: |
           OUT_DIR="$RUNNER_TEMP/release-apks"
           mkdir -p "$OUT_DIR"
-          RUN_IDS=$(gh run list \
-            --repo "${{ github.repository }}" \
-            --workflow "android-apk.yml" \
-            --branch main \
-            --event push \
-            --commit "${{ github.sha }}" \
-            --status success \
-            --limit 5 \
-            --json databaseId \
-            --jq '.[].databaseId' || true)
-          for RUN_ID in $RUN_IDS; do
-            echo "Checking run $RUN_ID for kirkify-android-apks..."
-            if gh run download "$RUN_ID" \
+
+          for ATTEMPT in 1 2 3; do
+            RUNS_JSON=$(gh run list \
               --repo "${{ github.repository }}" \
-              --name kirkify-android-apks \
-              --dir "$OUT_DIR" && ls "$OUT_DIR"/kirkify-*.apk > /dev/null 2>&1; then
-              echo "Reusing APKs from run $RUN_ID"
-              echo "found=true" >> "$GITHUB_OUTPUT"
-              echo "APK_DIR=$OUT_DIR" >> "$GITHUB_ENV"
-              exit 0
+              --workflow "android-apk.yml" \
+              --commit "${{ github.sha }}" \
+              --limit 10 \
+              --json databaseId,status,conclusion || echo "[]")
+
+            SUCCESS_IDS=$(echo "$RUNS_JSON" | jq -r \
+              --argjson cur "$CURRENT_RUN_ID" \
+              '.[] | select(.databaseId != $cur and .status == "completed" and .conclusion == "success") | .databaseId')
+
+            for RUN_ID in $SUCCESS_IDS; do
+              echo "Checking successful run $RUN_ID for kirkify-android-apks..."
+              if [ "$IS_TAG" = "true" ]; then
+                if gh run download "$RUN_ID" \
+                  --repo "${{ github.repository }}" \
+                  --name kirkify-android-apks \
+                  --dir "$OUT_DIR" && ls "$OUT_DIR"/kirkify-*.apk > /dev/null 2>&1; then
+                  echo "Reusing APKs from run $RUN_ID for GitHub Release."
+                  echo "found=true" >> "$GITHUB_OUTPUT"
+                  echo "APK_DIR=$OUT_DIR" >> "$GITHUB_ENV"
+                  exit 0
+                fi
+                rm -rf "$OUT_DIR"/*
+              else
+                ART_COUNT=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN_ID/artifacts" \
+                  --jq '[.artifacts[] | select(.name == "kirkify-android-apks" and .expired == false)] | length' || echo "0")
+                if [ "${ART_COUNT:-0}" -gt 0 ]; then
+                  echo "APKs for ${{ github.sha }} already exist in run $RUN_ID; skipping duplicate build."
+                  echo "found=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+              fi
+            done
+
+            ACTIVE_COUNT=$(echo "$RUNS_JSON" | jq -r \
+              --argjson cur "$CURRENT_RUN_ID" \
+              '[.[] | select(.databaseId != $cur and .status == "in_progress")] | length')
+            if [ "${ACTIVE_COUNT:-0}" -gt 0 ] && [ "$ATTEMPT" -lt 3 ]; then
+              echo "Sibling run for ${{ github.sha }} is finalizing status, waiting 3s (attempt $ATTEMPT/3)..."
+              sleep 3
+            else
+              break
             fi
-            rm -rf "$OUT_DIR"/*
           done
+
           echo "No reusable APKs found for ${{ github.sha }}, building from scratch."
           echo "found=false" >> "$GITHUB_OUTPUT"
 

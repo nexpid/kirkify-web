@@ -20,6 +20,7 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
     val aiBackend: AiBackend = AiBackend.AUTO,
+    val cpuThreads: Int = 0,
     val qualityPreset: QualityPreset = QualityPreset.HD,
     val useEnhancer: Boolean = true,
     val enhancerBlend: Float = 0.80f,
@@ -43,6 +44,7 @@ class SettingsStore(private val context: Context) {
         val THEME = stringPreferencesKey("theme_mode")
         val DYNAMIC = booleanPreferencesKey("dynamic_color")
         val AI_BACKEND = stringPreferencesKey("ai_backend")
+        val CPU_THREADS = intPreferencesKey("cpu_threads")
         val PRESET = stringPreferencesKey("quality_preset")
         val USE_ENH = booleanPreferencesKey("use_enhancer")
         val ENH_BLEND = floatPreferencesKey("enhancer_blend")
@@ -82,6 +84,7 @@ class SettingsStore(private val context: Context) {
             themeMode = runCatching { ThemeMode.valueOf(p[Keys.THEME] ?: "SYSTEM") }.getOrDefault(ThemeMode.SYSTEM),
             dynamicColor = p[Keys.DYNAMIC] ?: false,
             aiBackend = runCatching { AiBackend.valueOf(p[Keys.AI_BACKEND] ?: "AUTO") }.getOrDefault(AiBackend.AUTO).let { if (it == AiBackend.NNAPI) AiBackend.AUTO else it },
+            cpuThreads = p[Keys.CPU_THREADS] ?: 0,
             qualityPreset = runCatching { QualityPreset.valueOf(p[Keys.PRESET] ?: "HD") }.getOrDefault(QualityPreset.HD),
             useEnhancer = p[Keys.USE_ENH] ?: true,
             enhancerBlend = p[Keys.ENH_BLEND] ?: 0.80f,
@@ -102,6 +105,7 @@ class SettingsStore(private val context: Context) {
                 themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME] ?: "SYSTEM") }.getOrDefault(ThemeMode.SYSTEM),
                 dynamicColor = prefs[Keys.DYNAMIC] ?: false,
                 aiBackend = runCatching { AiBackend.valueOf(prefs[Keys.AI_BACKEND] ?: "AUTO") }.getOrDefault(AiBackend.AUTO).let { if (it == AiBackend.NNAPI) AiBackend.AUTO else it },
+                cpuThreads = prefs[Keys.CPU_THREADS] ?: 0,
                 qualityPreset = runCatching { QualityPreset.valueOf(prefs[Keys.PRESET] ?: "HD") }.getOrDefault(QualityPreset.HD),
                 useEnhancer = prefs[Keys.USE_ENH] ?: true,
                 enhancerBlend = prefs[Keys.ENH_BLEND] ?: 0.80f,
@@ -116,6 +120,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.THEME] = next.themeMode.name
             prefs[Keys.DYNAMIC] = next.dynamicColor
             prefs[Keys.AI_BACKEND] = next.aiBackend.name
+            prefs[Keys.CPU_THREADS] = next.cpuThreads
             prefs[Keys.PRESET] = next.qualityPreset.name
             prefs[Keys.USE_ENH] = next.useEnhancer
             prefs[Keys.ENH_BLEND] = next.enhancerBlend

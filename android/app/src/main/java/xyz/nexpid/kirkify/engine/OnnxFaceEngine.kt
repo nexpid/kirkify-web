@@ -18,6 +18,7 @@ import xyz.nexpid.kirkify.data.ModelManager
 import xyz.nexpid.kirkify.data.ModelSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,6 +88,9 @@ class OnnxFaceEngine(
         get() = _activeBackend.value
         private set(value) { _activeBackend.value = value }
     private val profiler = OrtProfile(context.cacheDir)
+    @Volatile private var cpuThreadOverride: Int = 0
+    fun setCpuThreads(override: Int) { cpuThreadOverride = override }
+    private val activeCpuThreads: Int get() = CpuPlan.resolveThreads(cpuThreadOverride)
     internal val swapNodes get() = profiler.report
     internal fun runtimeInfo(): String = runCatching {
         "ORT ${env.version} • ${OrtEnvironment.getAvailableProviders().joinToString()}"
@@ -119,7 +123,7 @@ class OnnxFaceEngine(
         val opts = OrtSession.SessionOptions()
         // Enable CPU graph fusions for SCRFD too. Session creation can retry with BASIC_OPT.
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        val cores = CpuPlan.threads
+        val cores = activeCpuThreads
         opts.setIntraOpNumThreads(cores)
         opts.setInterOpNumThreads(1)
         opts.addConfigEntry("session.intra_op.allow_spinning", "0")
@@ -251,7 +255,7 @@ class OnnxFaceEngine(
             }
             val fallback = OrtSession.SessionOptions().apply {
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-                setIntraOpNumThreads(CpuPlan.threads)
+                setIntraOpNumThreads(activeCpuThreads)
                 addConfigEntry("session.intra_op.allow_spinning", "0")
             }
             openSession(file, fallback) to "CPU (fallback)"
@@ -274,7 +278,8 @@ class OnnxFaceEngine(
         if (needRecognition && recSession == null) {
             val f = modelManager.getModelFile(ModelSpec.REC_W600K_R50)
             require(modelManager.isInstalled(ModelSpec.REC_W600K_R50)) { "Chybí rozpoznávací model w600k_r50.onnx. Stáhni modely v záložce Modely." }
-            val (session, label) = createSessionSafe(f, if (backend == AiBackend.GPU_FP16) AiBackend.CPU else backend, dynamicShapes = false)
+            val recBackend = if (backend == AiBackend.GPU_FP16) AiBackend.CPU else backend
+            val (session, label) = createSessionSafe(f, recBackend, dynamicShapes = false)
             recSession = session
             recognitionOnCpu = label.startsWith("CPU")
         }
@@ -284,12 +289,12 @@ class OnnxFaceEngine(
             val f = modelManager.getModelFile(ModelSpec.INSWAPPER_128)
             require(modelManager.isInstalled(ModelSpec.INSWAPPER_128)) { "Chybí swapper model inswapper_128.onnx. Stáhni modely v záložce Modely." }
             val passed = probePrefs.getStringSet("$probeKey:passed", emptySet()).orEmpty()
-            val halfSession = if (backend == AiBackend.GPU_FP16 && backend.name in passed &&
-                halfFile.length() == Fp16Weights.BYTES
+            val halfSession = if (backend == AiBackend.GPU_FP16 &&
+                backend.name in passed && halfFile.length() == Fp16Weights.BYTES
             ) {
                 try {
                     val (options, _) = buildSessionOptions(backend, dynamicShapes = false, strict = true)
-                    openSession(halfFile, options) to "WebGPU FP16"
+                    openSession(halfFile, options) to "GPU (Vulkan FP16)"
                 } catch (failure: Exception) {
                     Log.w(TAG, "WebGPU FP16 unavailable, keeping the FP32 model", failure)
                     null
@@ -438,9 +443,8 @@ class OnnxFaceEngine(
     }
 
     private val probePrefs by lazy { context.getSharedPreferences("ort_probe", Context.MODE_PRIVATE) }
-    private val probeKey by lazy {
-        "${android.os.Build.FINGERPRINT}:${env.version}:${xyz.nexpid.kirkify.BuildConfig.VERSION_CODE}:${CpuPlan.threads}:${Fp16Weights.HASH.take(8)}"
-    }
+    private val probeKey: String
+        get() = "${android.os.Build.FINGERPRINT}:${env.version}:${xyz.nexpid.kirkify.BuildConfig.VERSION_CODE}:$activeCpuThreads:${Fp16Weights.HASH.take(8)}"
 
     private suspend fun probeLocked(
         diagnostics: Boolean,
@@ -453,9 +457,10 @@ class OnnxFaceEngine(
         val results = mutableListOf<BackendResult>()
         val refs = Array(3) { IntArray(128 * 128) }
         val available = runCatching { OrtEnvironment.getAvailableProviders() }.getOrNull()
-        for (backend in BackendBenchmark.candidates) {
+        for ((idx, backend) in BackendBenchmark.candidates.withIndex()) {
             if (backend == AiBackend.NNAPI && !diagnostics) continue
             currentCoroutineContext().ensureActive()
+            if (idx > 0) delay(1_200L)
             onProgress(BenchmarkState(backend, results.toList()))
             try {
                 val required = when (backend) {
@@ -483,13 +488,16 @@ class OnnxFaceEngine(
                     minSsim = minOf(minSsim, quality.ssim)
                     minPsnr = minOf(minPsnr, quality.psnr)
                 }
-                val quality = "SSIM %.4f • PSNR %.2f dB".format(minSsim, minPsnr)
+                val sortedTimes = times.sorted()
+                val medianNs = sortedTimes[1]
+                val spreadNs = (sortedTimes.last() - sortedTimes.first()) / 2L
+                val quality = "SSIM %.4f • PSNR %.1f dB".format(minSsim, minPsnr)
                 val reason = when {
                     minSsim < 0.96 -> "SSIM pod 0,96"
                     backend != AiBackend.CPU && !profiler.hasProvider(required.name) -> "Akcelerace nepotvrzena"
                     else -> null
                 }
-                results += BackendResult(backend, times.sorted()[1], reason, "$swapNodes\n$quality")
+                results += BackendResult(backend, medianNs, reason, "$swapNodes • $quality", spreadNs)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {

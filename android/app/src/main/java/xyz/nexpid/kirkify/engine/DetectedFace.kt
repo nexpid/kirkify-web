@@ -25,13 +25,13 @@ data class DetectedFace(
 }
 
 enum class AiBackend(val label: String, val description: String) {
-    AUTO("Auto", "Video použije nejrychlejší ověřený výsledek na tomto zařízení."),
-    GPU_FP16("WebGPU FP16", "Pouze ověřený INSwapper pro video."),
-    GPU("GPU (Vulkan)", "WebGPU přes Vulkan. Výkon závisí na ovladači GPU."),
-    NNAPI("NNAPI (NPU/GPU FP16)", "Jen diagnostika, mimo export videa."),
-    XNNPACK("XNNPACK (CPU)", "Optimalizované výpočty na CPU. Vyzkoušej při potížích s GPU."),
-    QNN("QNN (Snapdragon)", "Pro fotky, video využívá ověřený backend."),
-    CPU("CPU (Základní)", "Bez akcelerace (fallback)"),
+    AUTO("Auto", "Automaticky vybere nejrychlejší ověřený režim."),
+    CPU("CPU", "Standardní ORT CPU (MLAS / KleidiAI)."),
+    XNNPACK("XNNPACK", "Optimalizovaná CPU jádra pro konvoluce."),
+    GPU_FP16("GPU (Vulkan FP16)", "WebGPU přes Vulkan s FP16 váhami (265 MB)."),
+    GPU("GPU (Vulkan FP32)", "WebGPU přes Vulkan v plné přesnosti FP32."),
+    QNN("QNN (Snapdragon)", "Qualcomm Hexagon NPU (jen pro fotky)."),
+    NNAPI("NNAPI", "Zastaralé (nepodporováno)."),
 }
 
 enum class QualityPreset(

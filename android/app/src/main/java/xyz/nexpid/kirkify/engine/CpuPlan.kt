@@ -13,8 +13,11 @@ internal object CpuPlan {
         return (sorted.size - split).coerceIn(1, maximum)
     }
 
+    val availableCores: Int
+        get() = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+
     val threads: Int by lazy {
-        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val cores = availableCores
         val paths = (0 until cores).map { File("/sys/devices/system/cpu/cpu$it") }
         fun read(path: String) = paths.mapNotNull {
             runCatching { File(it, path).readText().trim().toLong() }.getOrNull()
@@ -22,4 +25,16 @@ internal object CpuPlan {
         val capacities = read("cpu_capacity")
         workerCount(cores, if (capacities.size == cores) capacities else read("cpufreq/cpuinfo_max_freq"))
     }
+
+    fun resolveThreads(override: Int): Int =
+        if (override > 0) override.coerceIn(1, availableCores) else threads
+
+    fun threadOptions(cores: Int = availableCores): List<Int> =
+        buildList {
+            add(0) // Auto
+            for (n in listOf(2, 4, 6, 8)) {
+                if (n <= cores) add(n)
+            }
+            if (cores > 8) add(cores)
+        }
 }

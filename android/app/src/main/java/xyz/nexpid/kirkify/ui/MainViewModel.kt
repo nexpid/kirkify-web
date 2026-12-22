@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -116,6 +118,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             current.isPreparingVideo || current.isRenderingImage || current.isGeneratingPreview || current.isDetecting
         ) return
         _benchmark.value = BenchmarkState(running = AiBackend.CPU)
+        app.faceEngine.setCpuThreads(settings.value.cpuThreads)
         benchmarkJob = viewModelScope.launch {
             try {
                 app.faceEngine.benchmark { _benchmark.value = it }
@@ -134,6 +137,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshSources()
+        viewModelScope.launch {
+            settings.map { it.cpuThreads }.distinctUntilChanged().collect { threads ->
+                app.faceEngine.setCpuThreads(threads)
+            }
+        }
     }
 
     fun refreshSources() {
@@ -164,6 +172,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             photoCache.clear()
             app.settingsStore.update { it.copy(aiBackend = backend) }
+            if (VideoJobBus.state.value.status != VideoJobStatus.RUNNING) {
+                app.faceEngine.unload()
+            }
+        }
+    }
+
+    fun setCpuThreads(threads: Int) {
+        viewModelScope.launch {
+            photoCache.clear()
+            app.faceEngine.setCpuThreads(threads)
+            app.settingsStore.update { it.copy(cpuThreads = threads) }
             if (VideoJobBus.state.value.status != VideoJobStatus.RUNNING) {
                 app.faceEngine.unload()
             }
@@ -545,6 +564,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val prefs = settings.value.forMedia(st.isVideo)
+                app.faceEngine.setCpuThreads(prefs.cpuThreads)
                 check(!prefs.useEnhancer || prefs.enhancerBlend <= 0f || app.modelManager.isInstalled(ModelSpec.GFPGAN_1_4_FP16)) {
                     "Stáhni GFPGAN v sekci Modely nebo vypni HD vylepšení."
                 }

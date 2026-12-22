@@ -33,6 +33,8 @@ class BackendBenchmarkTest {
         assertEquals(2, CpuPlan.workerCount(8, emptyList()))
         assertEquals(4, CpuPlan.workerCount(8, List(8) { 1024L }))
         assertEquals(3, CpuPlan.workerCount(8, listOf(400,400,400,400,400,900,900,1024)))
+        assertEquals(listOf(0, 2, 4, 6, 8), CpuPlan.threadOptions(8))
+        assertEquals(listOf(0, 2, 4), CpuPlan.threadOptions(4))
     }
 
     @Test fun fp16RoundingMatchesTheOfflineConverter() {

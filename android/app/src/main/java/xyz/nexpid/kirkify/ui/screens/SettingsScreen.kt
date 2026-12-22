@@ -42,6 +42,7 @@ import xyz.nexpid.kirkify.data.ModelUiState
 import xyz.nexpid.kirkify.data.ModelSpec
 import xyz.nexpid.kirkify.service.VideoJobStatus
 import xyz.nexpid.kirkify.engine.AiBackend
+import xyz.nexpid.kirkify.engine.CpuPlan
 import xyz.nexpid.kirkify.ui.MainViewModel
 import xyz.nexpid.kirkify.ui.theme.ThemeMode
 
@@ -129,48 +130,101 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val activeThreads = CpuPlan.resolveThreads(settings.cpuThreads)
+                val isQualcomm = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    Build.SOC_MANUFACTURER.contains("Qualcomm", ignoreCase = true)) ||
+                    Build.HARDWARE.contains("qcom", ignoreCase = true)
+                val visibleBackends = buildList {
+                    add(AiBackend.AUTO)
+                    add(AiBackend.CPU)
+                    add(AiBackend.XNNPACK)
+                    add(AiBackend.GPU_FP16)
+                    add(AiBackend.GPU)
+                    if (isQualcomm) add(AiBackend.QNN)
+                }
+                val resultsByBackend = benchmark.results.associateBy { it.backend }
+                val fastestBackend = benchmark.fastest?.backend
+
                 Text("Hardware akcelerace (ONNX)", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Aktivní: $activeBackend • Video: HW MediaCodec",
+                    "Aktivní: $activeBackend • CPU vlákna: ${activeThreads}t • Video: HW MediaCodec",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
+                Text("Počet CPU vláken", style = MaterialTheme.typography.labelLarge)
+                val threadOptions = CpuPlan.threadOptions()
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    threadOptions.forEachIndexed { index, option ->
+                        val active = settings.cpuThreads == option
+                        val label = if (option == 0) "Auto (${CpuPlan.threads})" else "$option"
+                        ToggleButton(
+                            checked = active,
+                            onCheckedChange = { viewModel.setCpuThreads(option) },
+                            enabled = !testing && !busy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { role = Role.RadioButton },
+                            shapes = when (index) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                threadOptions.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                    }
+                }
+
                 Text(
-                    "Test porovná výměnu jednoho obličeje na tomto zařízení. Porovná tři přibalené fotky proti FP32 na CPU. NNAPI je jen diagnostické. " +
-                        "Měří samotný INSwapper. Ověření může trvat několik minut a vytvořit místní kopii FP16 (265 MiB).",
+                    "Test porovná rychlost a kvalitu INSwapperu napříč všemi režimy níže (s krátkou pauzou mezi testy kvůli zahřívání).",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (testing) {
-                    Text("Testuji ${benchmark.running?.label}…", style = MaterialTheme.typography.titleSmall)
-                    OutlinedButton(onClick = viewModel::cancelBenchmark) { Text("Zastavit test") }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Testuji ${benchmark.running?.label}…", style = MaterialTheme.typography.titleSmall)
+                        OutlinedButton(onClick = viewModel::cancelBenchmark) { Text("Zastavit") }
+                    }
                 } else {
                     OutlinedButton(
                         onClick = viewModel::startBenchmark,
                         enabled = swapReady && !busy,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (swapReady) "Porovnat rychlost" else "Pro test stáhni INSwapper a detektor") }
+                    ) { Text(if (swapReady) "Porovnat rychlost (${activeThreads}t)" else "Pro test stáhni INSwapper a detektor") }
                 }
-                benchmark.results.forEach { result ->
-                    val summary = listOfNotNull(
-                        result.nanos?.let { "%.1f ms".format(it / 1e6) },
-                        result.reason,
-                    ).joinToString(" • ")
-                    Text("${result.backend.label} • $summary", style = MaterialTheme.typography.bodySmall)
-                    result.nodes?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                benchmark.message?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                benchmark.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 benchmark.fastest?.let { fastest ->
+                    val alreadyUsing = settings.aiBackend == fastest.backend
                     Button(
-                        onClick = { viewModel.setAiBackend(if (fastest.backend == AiBackend.GPU_FP16) AiBackend.AUTO else fastest.backend) },
-                        enabled = !busy && fastest.backend != settings.aiBackend,
+                        onClick = { viewModel.setAiBackend(fastest.backend) },
+                        enabled = !busy && !alreadyUsing,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        val action = if (fastest.backend == settings.aiBackend) "Používáš" else "Použít"
+                        val action = if (alreadyUsing) "Používáš nejrychlejší:" else "Použít nejrychlejší:"
                         Text("$action ${fastest.backend.label}")
                     }
                 }
-                AiBackend.entries.filterNot { it == AiBackend.NNAPI || it == AiBackend.GPU_FP16 }.forEach { backend ->
+                visibleBackends.forEach { backend ->
+                    val res = resultsByBackend[backend]
+                    val isWinner = fastestBackend == backend
+                    val isTestingThis = benchmark.running == backend
                     Surface(
                         onClick = { viewModel.setAiBackend(backend) },
                         enabled = !testing && !busy,
@@ -182,7 +236,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(
@@ -190,13 +244,65 @@ fun SettingsScreen(viewModel: MainViewModel) {
                                 enabled = !testing && !busy,
                                 onClick = { viewModel.setAiBackend(backend) },
                             )
-                            Column(Modifier.weight(1f)) {
-                                Text(backend.label, style = MaterialTheme.typography.labelLarge)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(backend.label, style = MaterialTheme.typography.labelLarge)
+                                    when {
+                                        isTestingThis -> Text(
+                                            "Měřím…",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        res?.nanos != null -> {
+                                            val ms = res.nanos / 1e6
+                                            val fps = 1000.0 / ms.coerceAtLeast(0.1)
+                                            val spread = res.spreadNanos?.let { " ±%.0f".format(it / 1e6) }.orEmpty()
+                                            Text(
+                                                "%.0f ms%s • %.2f FPS".format(ms, spread, fps),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = when {
+                                                    res.reason != null -> MaterialTheme.colorScheme.error
+                                                    isWinner -> MaterialTheme.colorScheme.primary
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            )
+                                        }
+                                        res?.reason != null -> Text(
+                                            res.reason,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                }
                                 Text(
-                                    backend.description,
+                                    if (backend == AiBackend.AUTO && fastestBackend != null) {
+                                        "Ověřeno: vybere ${fastestBackend.label}"
+                                    } else backend.description,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (res != null) {
+                                    val meta = listOfNotNull(
+                                        if (isWinner) "Nejrychlejší" else null,
+                                        res.reason,
+                                        res.nodes,
+                                    ).joinToString(" • ")
+                                    if (meta.isNotEmpty()) {
+                                        Text(
+                                            meta,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (res.reason != null) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -292,7 +398,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • ${Runtime.getRuntime().availableProcessors()} vláken",
+                    "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • ${CpuPlan.availableCores} jader (aktivní ${CpuPlan.resolveThreads(settings.cpuThreads)}t)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

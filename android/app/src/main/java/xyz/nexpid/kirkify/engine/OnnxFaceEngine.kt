@@ -278,7 +278,7 @@ class OnnxFaceEngine(
         if (needRecognition && recSession == null) {
             val f = modelManager.getModelFile(ModelSpec.REC_W600K_R50)
             require(modelManager.isInstalled(ModelSpec.REC_W600K_R50)) { "Chybí rozpoznávací model w600k_r50.onnx. Stáhni modely v záložce Modely." }
-            val recBackend = if (backend == AiBackend.GPU_FP16) AiBackend.CPU else backend
+            val recBackend = if (backend == AiBackend.GPU_FP16 || backend == AiBackend.GPU) AiBackend.CPU else backend
             val (session, label) = createSessionSafe(f, recBackend, dynamicShapes = false)
             recSession = session
             recognitionOnCpu = label.startsWith("CPU")
@@ -324,27 +324,16 @@ class OnnxFaceEngine(
         if (enhSession != null) return enhSession
         val f = modelManager.getModelFile(ModelSpec.GFPGAN_1_4_FP16)
         if (!modelManager.isInstalled(ModelSpec.GFPGAN_1_4_FP16)) return null
-        // GFPGAN 1.4 FP16 corrupts output channels under XNNPACK on ARM64;
-        // try WebGPU/NNAPI when selected (or AUTO), otherwise fall back directly to CPU (skipping XNNPACK).
-        val enhBackend = when (backend) {
-            AiBackend.XNNPACK, AiBackend.GPU_FP16 -> AiBackend.CPU
-            else -> backend
-        }
-        val (s, label) = createSessionSafe(
+        // GFPGAN 1.4 FP16 corrupts channels under XNNPACK and collapses to flat mid-grey (0.0 -> 128)
+        // under Android WebGPU/Vulkan; always run it on ORT CPU (skipping XNNPACK).
+        val (cpuSess, _) = createSessionSafe(
             f,
-            enhBackend,
+            AiBackend.CPU,
             dynamicShapes = false,
             allowXnnpackFallback = false,
         )
-        // If AUTO fell through to XNNPACK inside tryAttachAccelerator, reload on CPU instead
-        if (label.startsWith("XNNPACK")) {
-            closeSession(s)
-            val (cpuSess, _) = createSessionSafe(f, AiBackend.CPU, dynamicShapes = false, allowXnnpackFallback = false)
-            enhSession = cpuSess
-            return cpuSess
-        }
-        enhSession = s
-        return s
+        enhSession = cpuSess
+        return cpuSess
     }
 
     private fun loadEmapMatrix(): FloatArray {
@@ -1040,6 +1029,19 @@ class OnnxFaceEngine(
                     if (nanCount > 0) {
                         throw IllegalStateException("gfpgan FP32 output corrupted ($nanCount/$hw pixels)")
                     }
+                }
+                var minCh = 255
+                var maxCh = 0
+                for (i in 0 until hw step 16) {
+                    val p = outPx[i]
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    minCh = minOf(minCh, r, g, b)
+                    maxCh = maxOf(maxCh, r, g, b)
+                }
+                if (maxCh - minCh < 8) {
+                    throw IllegalStateException("gfpgan output collapsed/flat ($minCh..$maxCh)")
                 }
             }
         }
